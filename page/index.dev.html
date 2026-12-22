@@ -1120,6 +1120,11 @@ body.m-auto #emptyCue{display:none}
 .mk-cards::after{content:"";position:absolute;left:8%;right:8%;bottom:8%;height:38%;
   background:linear-gradient(90deg,transparent 48%,#141414 48% 50%,transparent 50%)}
 .mk-three i{position:absolute;left:0;right:0;top:0;height:44%;background:#141414}
+/* 综合 B · 每日 卡片示意：左上黄块大数字 + 右上温度，中间分时线，底部三日条 */
+.mk-daily i{position:absolute;left:7%;top:10%;width:32%;height:40%;background:#FFD400;border:2px solid #141414;border-radius:4px}
+.mk-daily b{position:absolute;right:9%;top:12%;margin:0;font:900 38px/1 "Helvetica Neue",Arial,sans-serif;color:#141414}
+.mk-daily::before{content:"";position:absolute;left:7%;right:7%;top:58%;height:3px;background:#141414;box-shadow:0 16px 0 #141414}
+.mk-daily::after{content:"";position:absolute;left:7%;right:7%;bottom:8%;height:12%;background:#141414}
 .mk-three::before{content:"";position:absolute;left:8%;right:8%;top:50%;height:3px;background:#141414;
   box-shadow:0 26px 0 #141414}
 .mk-three::after{content:"";position:absolute;left:8%;right:8%;top:14%;height:22%;background:#FFD400;border-radius:5px}
@@ -1258,6 +1263,10 @@ body.m-auto #emptyCue{display:none}
         <button class="acard" data-tpl="6">
           <div class="m mk-three"><i></i></div>
           <b>天气 C · 三日</b><span>黑底主视觉 + 三日列表</span>
+        </button>
+        <button class="acard" data-tpl="8">
+          <div class="m mk-daily"><i></i><b>6</b></div>
+          <b>综合 B · 每日</b><span>大数字 + 分时 + 三日 + 一周条</span>
         </button>
       </div>
       <!-- R1.4.3-14：说教式提示全部去掉（用户点名「不必要的提示都去掉」） -->
