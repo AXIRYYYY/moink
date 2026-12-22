@@ -185,6 +185,10 @@ typedef struct {
        ★ 不需要单独的「重置引导」逻辑：恢复出厂走 nvs_erase_all()，
        这个键会被一起擦掉，下次打开页面自然回到引导。 */
     uint8_t     setup_done;
+
+    /* custom 分支（2026-12-22 步骤 3）：BLE 开关（NVS 键 "ble_on"）。
+       默认 0 = 关闭；打开后启动 NimBLE GATT 服务（ble_svc_start）。 */
+    uint8_t     ble_on;
 } moink_settings_t;
 
 void settings_init(void);
@@ -244,6 +248,9 @@ esp_err_t settings_set_napt(uint8_t on);
 
 /* 首次引导完成标记（1 = 已完成）。只由引导页在最后一步写入。 */
 esp_err_t settings_set_setup_done(uint8_t v);
+
+/* custom 分支（2026-12-22 步骤 3）：BLE 开关（0 = 关，1 = 开）。 */
+esp_err_t settings_set_ble(uint8_t v);
 
 /* ---------------- 实验项与远程图槽（R1.4.0） ---------------- */
 

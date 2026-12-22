@@ -28,6 +28,16 @@
 | 16 | `src/index_html.h`、`page/index.html`、`page/index.dev.html` | 由 `page/build.py` + `tools/make_index_header.py` 重建 | 页面源码变更后的产物 | **别手改**，改 page/src 后重生成 |
 | 17 | `.gitignore` | 追加 `build/`、`sdkconfig` 两行 | 官方漏了这两项，防止本机编译产物误入库 | 合并时保留这两行 |
 
+### 蓝牙定制（`ble` 分支，2026-12-22 步骤 3）
+
+| # | 文件 | 改了什么 | 为什么 | 合并时注意 |
+|---|---|---|---|---|
+| 18 | `sdkconfig.defaults` | 打开 NimBLE（只 Peripheral+Broadcaster、MTU 247、静态配对码、绑定加密）+ 体积裁剪（关 GATT client / 5.0 扩展 / 各标准服务） | 蓝牙外设，且要塞进 OTA 槽 | 官方若改 sdkconfig.defaults，保留 BT_* 段 |
+| 19 | `partitions.csv` | ota_0/ota_1 各 0x160000→0x180000；scratch 0x2D0000→0x310000；store 0x2F0000→0x330000、0x110000→0xD0000（8→6 槽） | NimBLE 让 app 到 1469KB，超出原 1408KB 槽（上游文档方案 C） | 分区表只能整包线刷（或写 0x8000+0x10000 不碰 NVS）；官方若也调分区，两边对齐 |
+| 20 | `src/settings.h/.c` | 新增 `ble_on` 字段（NVS 键 `ble_on`，默认 0）+ `settings_set_ble()` | BLE 开关，默认关不影响现役 | 官方若改 settings 结构，把字段/函数带上 |
+| 21 | `src/main.c` | include `ble_svc.h`；app_main 一行钩子 `if (ble_on) ble_svc_start()`；`/api/info` 加 `ble_on/ble_run/ble_pass`；`/api/settings` 读写 `ble_on` | 启动与观测 | 按注释定位四处 |
+| 22 | `src/CMakeLists.txt` | 加 `ble_svc.c` 源文件 + `bt` 依赖 | 编译新模块 | 官方若加源文件两边都保留 |
+
 ## 二、新增文件（官方没有的，合并零冲突）
 
 | 文件 | 行数 | 用途 |
@@ -37,6 +47,7 @@
 | `src/almanac.c/.h` | 145+31 | 农历/节气/节日（离线 2025-2074） |
 | `src/almanac_data.h` | 696 | 农历/节气数据表 |
 | `page/src/45-screen.js` | 327 | 页面「刷屏/看板」逻辑 |
+| `src/ble_svc.c/.h` | ~330 | BLE GATT 服务（Service `6d6f696e-…-0001`：INFO/CTRL/DATA/STATUS，静态配对码+绑定+加密） |
 
 ## 三、未移植的文件（有意跳过）
 

@@ -60,6 +60,7 @@
 #include "ota_web.h"
 #include "store.h"
 #include "net_fetch.h"
+#include "ble_svc.h"        /* custom：BLE GATT 服务（默认关，ble_on=1 才启动） */
 
 #include "index_html.h"     /* 由 tools/make_index_header.py 固化，改页必重跑 */
 #include "diag.h"           /* 临时诊断（MOINK_DIAG），定位完置 0 */
@@ -290,7 +291,8 @@ static esp_err_t info_handler(httpd_req_t *req)
         "\"wake_reason\":\"%s\",\"wake_bits\":%lu,"
         "\"net_on\":%u,\"napt\":%s,\"sta_connected\":%s,"
         "\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\",\"sta_rssi\":%d,\"usb\":%s,"
-        "\"disp\":%s,\"clearing\":%s,\"setup_done\":%u}",
+        "\"disp\":%s,\"clearing\":%s,\"setup_done\":%u,"
+        "\"ble_on\":%u,\"ble_run\":%u,\"ble_pass\":\"%06" PRIu32 "\"}",
         MOINK_VERSION, MOINK_VERSION, MOINK_API_VERSION,
         epd_panel_name((epd_panel_t)s->panel), (unsigned)s->gpio_preset,
         (unsigned long)esp_get_free_heap_size(), power_battery_mv(),
@@ -305,7 +307,8 @@ static esp_err_t info_handler(httpd_req_t *req)
         power_usb_powered() ? "true" : "false",
         frame_displaying() ? "true" : "false",
         s_clearing ? "true" : "false",
-        s->setup_done);
+        s->setup_done,
+        s->ble_on, ble_svc_running() ? 1u : 0u, ble_svc_passkey());
     if (n < 0 || n >= (int)sizeof(buf)) buf[sizeof(buf) - 1] = '\0';
 
     httpd_resp_set_type(req, "application/json");
@@ -335,7 +338,8 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
         "\"wake_s\":%lu,\"wake_show\":%u,"
         "\"ssid\":\"%s\",\"pass_set\":%s,"
         "\"r_mode\":%u,\"r_url\":\"%s\",\"r_user\":\"%s\","
-        "\"r_pass_set\":%s,\"r_slot\":%d,\"r_count\":%d,\"setup_done\":%u,\"evrot\":%u}",
+        "\"r_pass_set\":%s,\"r_slot\":%d,\"r_count\":%d,\"setup_done\":%u,\"evrot\":%u,"
+        "\"ble_on\":%u}",
         s->panel, s->vrot, s->wifi_pwr, s->gpio_preset,
         s->pins.v[0], s->pins.v[1], s->pins.v[2], s->pins.v[3],
         s->pins.v[4], s->pins.v[5], s->pins.v[6], s->pins.v[7],
@@ -345,7 +349,8 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
         s->remote_mode, url, usr,
         s->remote_pass[0] ? "true" : "false",
         s->remote_slot == 0xFF ? -1 : (int)s->remote_slot,
-        net_fetch_count(), s->setup_done, epd_vrot() ? 1u : 0u);
+        net_fetch_count(), s->setup_done, epd_vrot() ? 1u : 0u,
+        s->ble_on);
     if (off > (int)sizeof(buf) - 1) off = (int)sizeof(buf) - 1;
 
     httpd_resp_set_type(req, "application/json");
@@ -416,6 +421,10 @@ static esp_err_t settings_post_handler(httpd_req_t *req)
     }
     if (kv_get(body, "sleep_s", v, sizeof(v))) {
         settings_set_sleep((uint32_t)atoi(v));
+    }
+    if (kv_get(body, "ble_on", v, sizeof(v))) {
+        /* custom：BLE 开关落盘；运行时启动/关闭需重启设备生效（见 /api/info ble_run）。 */
+        settings_set_ble((uint8_t)atoi(v));
     }
     if (kv_get(body, "timeout_action", v, sizeof(v))) {
         settings_set_timeout_action((uint8_t)atoi(v));
@@ -1710,6 +1719,9 @@ void app_main(void)
     /* R1.3.5：STA 连接任务独立跑，连不上只影响「能否上网」，不影响热点与本地功能。 */
     netif_sta_start();
     captive_dns_start();
+
+    /* custom（2026-12-22 步骤 3）：BLE 开关。默认关；打开后启动 NimBLE GATT 服务。 */
+    if (settings_get()->ble_on) ble_svc_start();
 
     ESP_LOGE(TAG, "[heap] post-net free=%u largest=%u min=%u",
              (unsigned)esp_get_free_heap_size(),

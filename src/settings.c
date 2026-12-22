@@ -78,6 +78,8 @@ static const moink_settings_t DEFAULTS = {
     .remote_url  = "",
     .remote_user = "",
     .remote_pass = "",
+    /* custom 分支：BLE 默认关闭（打开后 NimBLE 占堆，先不影响现役 WiFi 模式）。 */
+    .ble_on      = 0,
 };
 
 /* 引脚 NVS 键名（逐个 u8 存；顺序与 PIN_IDX_* 一致）。 */
@@ -145,6 +147,7 @@ void settings_init(void)
     read_u8("net_on", &s_cfg.net_on);
     read_u8("napt_on", &s_cfg.napt_on);
     read_u8("setup", &s_cfg.setup_done);   /* R1.4.1：无此键 = 未引导 */
+    read_u8("ble_on", &s_cfg.ble_on);      /* custom：无此键 = 关闭 */
     if (s_ok) {
         size_t need = 0;
         if (nvs_get_blob(s_nvs, "wlist", NULL, &need) == ESP_OK &&
@@ -369,6 +372,15 @@ esp_err_t settings_set_setup_done(uint8_t v)
 {
     s_cfg.setup_done = v ? 1 : 0;
     store_u8("setup", s_cfg.setup_done);
+    settings_commit();
+    return ESP_OK;
+}
+
+/* custom 分支（2026-12-22 步骤 3）：BLE 开关。 */
+esp_err_t settings_set_ble(uint8_t v)
+{
+    s_cfg.ble_on = v ? 1 : 0;
+    store_u8("ble_on", s_cfg.ble_on);
     settings_commit();
     return ESP_OK;
 }

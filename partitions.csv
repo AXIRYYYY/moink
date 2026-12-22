@@ -13,6 +13,12 @@
 #   ☆ scratch 只存一帧（16B 头 + 最多 120000B 载荷），是「临时落点」，
 #     掉电即失效，不进 NVS、不参与轮播。
 #
+#   ★ custom 分支（2026-12-22 步骤 3）：打开 NimBLE 后 app 1469 KB 超出原 OTA 槽 1408 KB。
+#     按上游方案（方案-蓝牙与安卓客户端可行性 §2 方案 C）把 store 8 槽减到 6 槽：
+#       ota_0/ota_1 各 0x160000 → 0x180000（+128 KB），scratch/store 顺延；
+#       store 0x2F0000 起 → 0x330000 起，大小 0x110000 → 0xD0000（6 槽）。
+#     分区表变更只能整包线刷（或单独写 0x8000 分区表 + 0x10000 app，不碰 NVS）。
+#
 # 沿革：R1.2.0（FB-017）新增 store、OTA 槽 1.5M->1.25M、web 960K->384K；
 #   R1.4.0 流式改造新增 scratch 128 KB（两槽各缩 64 KB）；
 #   R1.4.0 再删 web（FB-027），两槽回到 1408 KB。
@@ -20,7 +26,7 @@
 nvs,      data, nvs,     0x9000,   0x4000,
 otadata,  data, ota,     0xd000,   0x2000,
 phy,      data, phy,     0xf000,   0x1000,
-ota_0,    app,  ota_0,   0x10000,  0x160000,
-ota_1,    app,  ota_1,   0x170000, 0x160000,
-scratch,  data, undefined, 0x2D0000, 0x20000,
-store,    data, spiffs,  0x2F0000, 0x110000,
+ota_0,    app,  ota_0,   0x10000,  0x180000,
+ota_1,    app,  ota_1,   0x190000, 0x180000,
+scratch,  data, undefined, 0x310000, 0x20000,
+store,    data, spiffs,  0x330000, 0xD0000,
