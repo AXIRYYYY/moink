@@ -83,7 +83,7 @@ static const uint8_t *packed_row(int32_t y)
  */
 int fb_render_frame(fb_strip_fn fn)
 {
-    if (!fn) return -1;
+    if (!fn) return -2;   /* -2 = 打包阶段失败：scratch 不是完整帧，上层不可重试显示 */
 
     /* ---- 第一遍：只算 CRC（帧头要写在正文前面，正文还没生成） ---- */
     uint16_t crc = 0xFFFF;
@@ -102,7 +102,7 @@ int fb_render_frame(fb_strip_fn fn)
     if (frame_blob_begin((size_t)FRAME_HDR_LEN + FB_BYTES) != 0) {
         ESP_LOGE(TAG, "frame buffer busy");
         s_rows = 0;
-        return -1;
+        return -2;
     }
 
     uint8_t hdr[FRAME_HDR_LEN];
@@ -120,7 +120,7 @@ int fb_render_frame(fb_strip_fn fn)
     if (frame_blob_append(hdr, FRAME_HDR_LEN) != 0) {
         frame_blob_abort();
         s_rows = 0;
-        return -1;
+        return -2;
     }
 
     /* ---- 第二遍：自下而上逐条重绘、逐行落帧 ---- */
@@ -135,7 +135,7 @@ int fb_render_frame(fb_strip_fn fn)
             if (frame_blob_append(packed_row(y), FB_RB) != 0) {
                 frame_blob_abort();
                 s_rows = 0;
-                return -1;
+                return -2;
             }
         }
         y_end = y0;

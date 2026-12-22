@@ -335,7 +335,7 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
         "\"wake_s\":%lu,\"wake_show\":%u,"
         "\"ssid\":\"%s\",\"pass_set\":%s,"
         "\"r_mode\":%u,\"r_url\":\"%s\",\"r_user\":\"%s\","
-        "\"r_pass_set\":%s,\"r_slot\":%d,\"r_count\":%d,\"setup_done\":%u}",
+        "\"r_pass_set\":%s,\"r_slot\":%d,\"r_count\":%d,\"setup_done\":%u,\"evrot\":%u}",
         s->panel, s->vrot, s->wifi_pwr, s->gpio_preset,
         s->pins.v[0], s->pins.v[1], s->pins.v[2], s->pins.v[3],
         s->pins.v[4], s->pins.v[5], s->pins.v[6], s->pins.v[7],
@@ -345,7 +345,7 @@ static esp_err_t settings_get_handler(httpd_req_t *req)
         s->remote_mode, url, usr,
         s->remote_pass[0] ? "true" : "false",
         s->remote_slot == 0xFF ? -1 : (int)s->remote_slot,
-        net_fetch_count(), s->setup_done);
+        net_fetch_count(), s->setup_done, epd_vrot() ? 1u : 0u);
     if (off > (int)sizeof(buf) - 1) off = (int)sizeof(buf) - 1;
 
     httpd_resp_set_type(req, "application/json");
@@ -909,19 +909,30 @@ static esp_err_t weather_handler(httpd_req_t *req)
     snprintf(summary, sizeof(summary), "%s", w->summary);
     for (char *c = summary; *c; c++) if (*c == '"' || *c == '\\') *c = ' ';
 
-    char out[288];
+    char out[560];
     int wx_err = 0, wx_eno = 0;
     const char *wx_note = "", *wx_src = "";
     netdata_weather_diag(&wx_err, &wx_eno, &wx_note, &wx_src);
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"busy\":%s,\"started\":%d,\"valid\":%s,\"temp\":%d,"
              "\"hum\":%u,\"cond\":%d,\"summary\":\"%s\",\"age\":%lld,"
-             "\"src\":\"%s\",\"err\":%d,\"eno\":%d,\"note\":\"%s\"}",
+             "\"src\":\"%s\",\"err\":%d,\"eno\":%d,\"note\":\"%s\","
+             "\"fc\":%d,\"d3\":%d,\"sun\":%d,\"hr\":%u,\"aqi\":%d,\"pop\":%u,"
+             "\"fchi\":%d,\"fclo\":%d,\"fcpop\":%u,\"d3hi\":%d,\"d3lo\":%d,"
+             "\"sr\":\"%02d:%02d\",\"ss\":\"%02d:%02d\",\"wind\":%d,\"feels\":%d}",
              s_wx_busy ? "true" : "false", started,
              w->valid ? "true" : "false", w->temperature_c10 / 10,
              (unsigned)w->humidity, (int)w->condition, summary,
              w->valid ? (long long)(time(NULL) - (time_t)w->updated_unix) : -1LL,
-             wx_src, wx_err, wx_eno, wx_note);
+             wx_src, wx_err, wx_eno, wx_note,
+             (int)w->fc_valid, (int)w->day3_valid, (int)w->sun_valid,
+             (unsigned)w->hourly_count, w->aqi_valid ? (int)w->aqi : -1,
+             (unsigned)w->today_pop,
+             w->fc_hi_c10[0], w->fc_lo_c10[0], (unsigned)w->fc_pop[0],
+             w->day3_hi_c10, w->day3_lo_c10,
+             (int)w->sunrise_h, (int)w->sunrise_m, (int)w->sunset_h, (int)w->sunset_m,
+             (int)w->wind_valid,
+             (w->feels_like_c10 <= -999) ? -999 : w->feels_like_c10 / 10);
     httpd_resp_set_type(req, "application/json");
     return httpd_resp_send(req, out, HTTPD_RESP_USE_STRLEN);
 }
@@ -1641,10 +1652,16 @@ void app_main(void)
              (int)self_locked, (int)power_usb_powered(), (int)esp_reset_reason());
 
     /* 唤醒来源：GPIO = 按键，TIMER = 定时自动唤醒，位图 0 = 上电/复位。
-       放在 settings_init() 之后，日志才能打出运行时解析出的唤醒脚。 */
+       放在 settings_init() 之后，日志才能打出运行时解析出的唤醒脚。
+       R1.4.5：看板自动重绘开着时，上电/插拔后也必须走「自动唤醒」档 ——
+       否则 s_auto_wake=false + sleep_s=0 会永远不睡，定时链挂不上；
+       现在上电 → 渲染完 → 进深睡挂定时器 → 以后按间隔自动醒。 */
     s_wake_bits = power_wakeup_causes();
     s_wake_src  = wake_src_from_bits(s_wake_bits);
-    power_set_auto_wake(s_wake_src == WAKE_SRC_TIMER);
+    /* 常在线模式（sleep_s==0，直插电源）：不要自动唤醒档，否则 180s 后会被强制深睡；
+       此时改由 screen.c 的常在线定时任务按看板节奏重绘。 */
+    power_set_auto_wake(s_wake_src == WAKE_SRC_TIMER ||
+                        (screen_auto_enabled() && settings_get()->sleep_s != 0));
     /* R1.4.3-17：按键唤醒只是看一眼 → 保留原定刷新的剩余档期，不把节奏推后。 */
     if (s_wake_src == WAKE_SRC_BUTTON) power_keep_auto_schedule();
     switch (s_wake_src) {

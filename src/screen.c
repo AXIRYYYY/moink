@@ -4,11 +4,14 @@
 #include <string.h>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "nvs.h"
 
 #include "display_driver.h"
+#include "epd_drv.h"
+#include "frame.h"
 #include "netdata.h"
 #include "netif_ap.h"
 #include "power.h"
@@ -37,12 +40,38 @@ static nvs_handle_t s_nvs;
 static bool s_nvs_ok;
 static volatile bool s_busy;
 static TaskHandle_t s_task;
+/* 常在线模式：最近一次渲染完成的时间（esp_timer us），作为下一次自动重绘的计时起点 */
+static volatile int64_t s_last_show_us;
 
 static uint8_t get_u8(const char *key, uint8_t def)
 {
     uint8_t v = def;
     if (s_nvs_ok) (void)nvs_get_u8(s_nvs, key, &v);
     return v;
+}
+
+/* 常在线模式定时任务：sleep_s==0（不超时/不深睡）且看板节奏开着时，
+   每 30 秒看一次是否到了间隔 —— 到点就调 screen_apply_async 重绘。
+   起点 = 上一次渲染完成时刻（s_last_show_us），所以节奏 ≈ 间隔 + 渲染耗时。 */
+static void screen_online_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        const moink_settings_t *st = settings_get();
+        if (!screen_auto_enabled() || st->sleep_s != 0) continue;
+        if (s_busy) continue;
+        const int64_t now = esp_timer_get_time();
+        if (s_last_show_us == 0) { s_last_show_us = now; continue; }
+        const int64_t due = (int64_t)screen_auto_minutes() * 60LL * 1000000LL;
+        if (now - s_last_show_us >= due) {
+            /* 时间戳只在渲染成功后由 screen_task 更新（失败时回拨成约 60 秒后重试）；
+               这里不再预更新，否则失败一次要再等满一个间隔。 */
+            const int tpl = (s_cfg.tpl == UI_TPL_NONE) ? UI_TPL_CAL_PORT : s_cfg.tpl;
+            ESP_LOGI(TAG, "online rhythm: re-render tpl=%d (every %d min)", tpl, s_cfg.minutes);
+            (void)screen_apply_async(tpl);
+        }
+    }
 }
 
 void screen_init(void)
@@ -69,6 +98,9 @@ void screen_init(void)
 
     ESP_LOGI(TAG, "tpl=%d auto=%d min=%d city='%s'",
              s_cfg.tpl, (int)s_cfg.auto_on, s_cfg.minutes, s_cfg.city);
+
+    /* 常在线定时重绘任务（只在 sleep_s==0 时起作用） */
+    xTaskCreate(screen_online_task, "screen_on", 3072, NULL, 2, NULL);
 }
 
 int screen_template(void)      { return s_cfg.tpl; }
@@ -93,7 +125,7 @@ void screen_set_auto(bool on)
 
 int screen_configure(int tpl, bool auto_on, int minutes, const char *city)
 {
-    if (tpl < UI_TPL_NONE || tpl > UI_TPL_WEA_THREE) tpl = UI_TPL_NONE;
+    if (tpl < UI_TPL_NONE || tpl > UI_TPL_DAILY) tpl = UI_TPL_NONE;
     if (minutes < AUTO_MIN_MIN) minutes = AUTO_MIN_MIN;
     if (minutes > AUTO_MIN_MAX) minutes = AUTO_MIN_MAX;
 
@@ -155,8 +187,13 @@ int screen_show(int tpl)
     if (w) d.weather = *w;
     d.wifi_online = netif_sta_connected();
 
+    /* 每次渲染前把驱动里的 vrot 与当前设置对齐 ——
+       试过偶发一次画面旋转 90°/180° 错乱（UI 用的 vrot 与驱动里的不一致就会这样），
+       这里以 settings 为准重新同步一次，避免残留状态。 */
+    epd_set_vrot(settings_get()->vrot != 0);
     const int r = ui_emit_frame(tpl, &d);
-    ESP_LOGW(TAG, "render tpl=%d -> %d", tpl, r);
+    ESP_LOGW(TAG, "render tpl=%d -> %d (vrot=%u/%u)", tpl, r,
+             (unsigned)(settings_get()->vrot ? 1 : 0), (unsigned)(epd_vrot() ? 1 : 0));
     return r;
 }
 
@@ -164,16 +201,41 @@ static void screen_task(void *arg)
 {
     int tpl = (int)(intptr_t)arg;
 
-    /* 等上游 WiFi（最多 15 s）：没网也能出页面，只是时间和天气用占位。 */
-    for (int i = 0; i < 30 && !netif_sta_connected(); i++)
+    /* 等上游 WiFi（最多 30 s）：没网也能出页面，只是时间和天气用占位。 */
+    for (int i = 0; i < 60 && !netif_sta_connected(); i++)
         vTaskDelay(pdMS_TO_TICKS(500));
 
     if (netif_sta_connected()) {
         (void)netdata_sync_time(8000);
-        if (tpl_needs_weather(tpl)) (void)netdata_weather_fetch(s_cfg.city);
+        if (tpl_needs_weather(tpl)) {
+            if (netdata_weather_fetch(s_cfg.city) != 0) {
+                /* 刚连上 WiFi 时 DNS/网络可能还没就绪（实测偶发 geocode 失败）：等 2 秒再试一次 */
+                vTaskDelay(pdMS_TO_TICKS(2000));
+                (void)netdata_weather_fetch(s_cfg.city);
+            }
+        }
     }
 
-    (void)screen_show(tpl);
+    /* 取数只在任务开头做一次（上面）；打包好后若只是驱动面板失败（r=-1），
+       就复用 scratch 里已打包的帧反复重试驱动，不重取数、不重画图，每 30 秒一次，
+       直到成功或本轮数据窗口（本轮取数时刻起一个间隔）到期；到期仍失败才重新取数。
+       r=-2 是打包失败，帧不完整，不进面板重试。 */
+    const int64_t due_us = (int64_t)screen_auto_minutes() * 60LL * 1000000LL;
+    const int64_t deadline_us = esp_timer_get_time() + due_us;
+    int r = screen_show(tpl);
+    const bool panel_retry = (r == -1);
+    while (panel_retry && r != 0 && esp_timer_get_time() < deadline_us) {
+        vTaskDelay(pdMS_TO_TICKS(30000));
+        r = frame_display_now();
+        ESP_LOGW(TAG, "panel retry tpl=%d -> %d", tpl, r);
+    }
+    if (r == 0) {
+        s_last_show_us = esp_timer_get_time();
+    } else {
+        /* 窗口内重试用尽（或打包失败）：回拨成约 60 秒后重新取数再来一轮。 */
+        s_last_show_us = esp_timer_get_time() - due_us + 60LL * 1000000LL;
+        ESP_LOGE(TAG, "render tpl=%d failed r=%d after retry window, refetch in ~60s", tpl, r);
+    }
 
     /* R1.4.3-15：定时唤醒的看板重绘完成 → 立即允许回睡（非定时唤醒是空操作）。 */
     power_auto_work_done();

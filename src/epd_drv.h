@@ -100,6 +100,7 @@ const char *epd_panel_name(epd_panel_t panel);
  * 立即生效，不需要重启；不需要重刷当前画面（下次刷新即按新朝向）。
  */
 void epd_set_vrot(bool on);
+bool epd_vrot(void);
 
 /*
  * 完整显示周期，最多尝试 3 次：

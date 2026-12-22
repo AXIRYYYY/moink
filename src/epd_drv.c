@@ -65,6 +65,9 @@ static epd_panel_t s_panel = EPD_PANEL_A0;
 static int8_t s_lower_y_base = -1;
 /* 上下颠倒：true 时整帧/局部刷都改走「直写」分支（面板自带 180° 与之相抵）。 */
 static bool s_vrot = false;
+/* 本轮写屏实际用的 vrot 快照：cycle/partial 入口从 s_vrot 取一次，整轮不再读 s_vrot，
+   避免渲染中途设置变化造成打包与写屏方向不一致（偶发上下颠倒）。 */
+static bool s_vrot_active;
 static spi_device_handle_t s_spi;
 
 /* R1.2.2：引脚改为运行时载入（epd_init() 从 settings_pins() 读取）。
@@ -139,6 +142,11 @@ void epd_set_vrot(bool on)
     ESP_LOGI(TAG, "vertical rotate (180) = %d", (int)on);
 }
 
+bool epd_vrot(void)
+{
+    return s_vrot;
+}
+
 
 /* ---- low level ---- */
 
@@ -197,15 +205,22 @@ static int epd_wait_busy(uint32_t timeout_ms)
  * >14 s 时 0x02 会在波形中途断电（画面截断/发灰）。参考项目
  * panyihang/3.98Inch-ESP32C3-EPD 的 epd_wait_drive() 用的是等下降沿，这里照做。
  *
- * 没等到下降沿不当失败（可能是极快的局部刷新或 BUSY 常高），退回普通等释放，
- * 由 busy_ms 超时兜底 —— 宁可按老路走完，也不要在半路丢掉一次刷新。
+ * 没等到下降沿是否判失败由 require_edge 决定：全刷（epd_refresh）必须等到，
+ * 等不到就是 DRF 没启动，判失败走整轮重试；局部快刷保持老语义退回等释放。
  */
-static int epd_wait_drive(uint32_t edge_ms, uint32_t busy_ms)
+static int epd_wait_drive_ex(uint32_t edge_ms, uint32_t busy_ms, bool require_edge)
 {
     int64_t t0 = esp_timer_get_time();
     while (gpio_get_level(s_pin_busy) != 0) {
         int64_t waited_us = esp_timer_get_time() - t0;
         if (waited_us > (int64_t)edge_ms * 1000) {
+            if (require_edge) {
+                /* 全刷必须等到下降沿：没等到就是 DRF 没启动，判失败走重试，
+                   不能假成功（否则上层会重置计时、画面停在旧帧还以为刷了）。 */
+                ESP_LOGE(TAG, "no BUSY falling edge within %lu ms (BUSY=%d), DRF not started",
+                         (unsigned long)edge_ms, gpio_get_level(s_pin_busy));
+                return -1;
+            }
             ESP_LOGW(TAG, "no BUSY falling edge within %lu ms (BUSY=%d), wait release",
                      (unsigned long)edge_ms, gpio_get_level(s_pin_busy));
             return epd_wait_busy(busy_ms);
@@ -215,6 +230,12 @@ static int epd_wait_drive(uint32_t edge_ms, uint32_t busy_ms)
         else vTaskDelay(pdMS_TO_TICKS(1));
     }
     return epd_wait_busy(busy_ms);
+}
+
+/* 局部快刷保持原语义：没等到下降沿也继续等释放（见上注）。 */
+static int epd_wait_drive(uint32_t edge_ms, uint32_t busy_ms)
+{
+    return epd_wait_drive_ex(edge_ms, busy_ms, false);
 }
 
 /* ---- panel commands ---- */
@@ -348,7 +369,7 @@ static int epd_write_frame_a1_seq552(const uint8_t *buf)
     for (int j = 0; j < H && err == ESP_OK; j++) {
         /* 默认（vrot 关）：缓冲自下而上存储，面板第 j 行取缓冲第 H-1-j 行并整行镜像。
            vrot 开：面板自带的那次 180° 与用户的 180° 相抵 → 直写。 */
-        if (s_vrot) {
+        if (s_vrot_active) {
             err = spi_tx(buf + (size_t)j * RB, RB);
         } else {
             row_mirror(row, buf + (size_t)(H - 1 - j) * RB, RB, false);
@@ -384,7 +405,7 @@ static int epd_write_frame_2bpp(const uint8_t *buf)
     }
 
     for (int j = 0; j < H; j++) {
-        int flippedY = s_vrot ? j : (H - 1 - j);
+        int flippedY = s_vrot_active ? j : (H - 1 - j);
         const uint8_t *src = buf + (size_t)flippedY * row_bytes;
         int ys = (j < H / 2) ? (j * 2)
                              : (2 * (H - j) + s_lower_y_base);
@@ -395,7 +416,7 @@ static int epd_write_frame_2bpp(const uint8_t *buf)
         epd_cmd(0x10, &z, 0);                   /* 写 RAM */
 
         /* vrot：面板的 180° 与用户的 180° 相抵，行内也不再镜像（直写）。 */
-        if (s_vrot) memcpy(row, src, row_bytes);
+        if (s_vrot_active) memcpy(row, src, row_bytes);
         else        row_mirror(row, src, row_bytes, false);
         gpio_set_level(s_pin_dc, 1);
         gpio_set_level(s_pin_cs, 0);
@@ -420,7 +441,7 @@ static int epd_refresh(void)
 
     if (epd_cmd(0x12, &z, 1) != ESP_OK) return -1;
     /* 先等 BUSY 落下（真开始驱动），再等释放 —— 不再猜「假释放 + 固定 14 s」。 */
-    if (epd_wait_drive(2000, busy_ms) != 0) {
+    if (epd_wait_drive_ex(2000, busy_ms, true) != 0) {
         ESP_LOGE(TAG, "refresh BUSY timeout after %lld ms", (long long)(now_ms() - t0));
         return -1;
     }
@@ -563,6 +584,7 @@ int epd_partial_apply(epd_partial_row_fn fn, void *ctx)
 {
     if (!s_prof->linear) return -1;                 /* 目前只有 A1 验证过 */
     if (!fn) return -1;
+    s_vrot_active = s_vrot;                         /* 整轮快照（见 s_vrot_active 声明处） */
 
     if (epd_part_profile_install() != 0) return -1;
 
@@ -580,8 +602,8 @@ int epd_partial_apply(epd_partial_row_fn fn, void *ctx)
         for (int j = 0; j < H && err == ESP_OK; j++) {
             /* 与整帧完全相同的变换（含 vrot）：取 payload 的对应行 + 行内 180°。 */
             memset(src, 0, RB);
-            fn(s_vrot ? j : (H - 1 - j), src, ctx);
-            if (s_vrot) memcpy(row, src, RB);
+            fn(s_vrot_active ? j : (H - 1 - j), src, ctx);
+            if (s_vrot_active) memcpy(row, src, RB);
             else        row_mirror(row, src, RB, false);
             err = spi_tx(row, RB);
         }
@@ -749,6 +771,8 @@ int epd_init(void)
  */
 static int epd_cycle(const uint8_t *frame)
 {
+    /* 整轮快照：本轮打包后的写屏都用这个值，中途设置变化不影响已开始的这一帧。 */
+    s_vrot_active = s_vrot;
     for (int attempt = 0; attempt < 3; attempt++) {
         int64_t t0;
         ESP_LOGI(TAG, "display attempt %d/3 (BUSY=%d)", attempt + 1,
