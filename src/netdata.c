@@ -10,6 +10,7 @@
 #include "esp_netif_sntp.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
+#include "freertos/task.h"
 
 static const char *TAG = "netdata";
 
@@ -103,7 +104,7 @@ static int http_text_ex(const char *url, char *buf, size_t cap, const char *ca_p
         .url = url,
         .timeout_ms = 9000,
         .buffer_size = 512,
-        .buffer_size_tx = 256,
+        .buffer_size_tx = 768,   /* R1.4.4：请求行（长 URL）超过 256 会 "Out of buffer" 直接失败 */
         .cert_pem = ca_pem,      /* https 用钉住的根证书；http 传 NULL */
     };
     esp_http_client_handle_t h = esp_http_client_init(&cfg);
@@ -152,8 +153,8 @@ static int http_text(const char *url, char *buf, size_t cap)
    ② api.open-meteo.com /v1/forecast 的 current 块拿
       温度 / 湿度 / 体感 / WMO 天气码，码值映射回本项目的天气枚举。 */
 
-#define WX_BODY_CAP  4096
-static char s_wx_body[WX_BODY_CAP];   /* 静态缓冲：uapis 带 7 天预报约 2.6 KB */
+#define WX_BODY_CAP  8192
+static char s_wx_body[WX_BODY_CAP];   /* 静态缓冲：R1.4.4 起要装 hourly（96 小时）会到 6KB+ */
 
 static void url_escape(const char *in, char *out, size_t cap)
 {
@@ -480,67 +481,103 @@ static int fetch_itboy(const char *city)
     return 0;
 }
 
-/* 兜底：Open-Meteo（纯 http，无需证书）。 */
+/* 兜底：Open-Meteo（纯 http，无需证书）。
+   R1.4.4 扩展：同时解析 分时（每 3 小时 8 段）、4 天高低温/降水概率、日出日落、风速风向。 */
+static double s_om_lat, s_om_lon;
+static char s_om_city[32];
+static bool s_om_have;
+
+/* 城市名 → 经纬度（结果缓存）。没填城市时用出口 IP 定位，失败兜底德阳。 */
+static int om_locate(const char *city)
+{
+    if (city && city[0]) {
+        if (s_om_have && strcmp(city, s_om_city) == 0) return 0;
+        char esc[96], gurl[224];
+        url_escape(city, esc, sizeof(esc));
+        snprintf(gurl, sizeof(gurl),
+                 "http://geocoding-api.open-meteo.com/v1/search?name=%s"
+                 "&count=1&language=zh&format=json", esc);
+        if (http_text(gurl, s_wx_body, WX_BODY_CAP) <= 0 ||
+            !strstr(s_wx_body, "\"results\"") ||
+            !json_num_after(s_wx_body, "latitude", &s_om_lat) ||
+            !json_num_after(s_wx_body, "longitude", &s_om_lon)) {
+            ESP_LOGW(TAG, "geocode failed: %s", city);
+            snprintf(s_wx_note, sizeof(s_wx_note), "om:geo");
+            return -1;
+        }
+        snprintf(s_om_city, sizeof(s_om_city), "%s", city);
+        s_om_have = true;
+        return 0;
+    }
+    if (s_om_have && s_om_city[0] == '\0') return 0;
+    if (http_text("http://ip-api.com/json/?fields=status,lat,lon",
+                  s_wx_body, WX_BODY_CAP) > 0 &&
+        strstr(s_wx_body, "\"status\":\"success\"") &&
+        json_num_after(s_wx_body, "lat", &s_om_lat) &&
+        json_num_after(s_wx_body, "lon", &s_om_lon)) {
+        /* 定位成功 */
+    } else {
+        ESP_LOGW(TAG, "ip locate failed, fallback Deyang");
+        s_om_lat = 31.13;
+        s_om_lon = 104.40;
+    }
+    s_om_city[0] = '\0';
+    s_om_have = true;
+    return 0;
+}
+
+/* 取 "key":["..."] 数组里第一个字符串内容的起点（返回指向内容的指针）。 */
+static const char *json_arr_str_first(const char *s, const char *key)
+{
+    char pat[40];
+    snprintf(pat, sizeof(pat), "\"%s\":[\"", key);
+    const char *p = strstr(s, pat);
+    if (!p) return NULL;
+    return p + strlen(pat);
+}
+
+/* 解析 Open-Meteo 的 ISO 时间 "2026-12-16T07:49" 里的 HH:MM。 */
+static bool parse_hhmm(const char *s, uint8_t *h, uint8_t *m)
+{
+    const char *t = strchr(s, 'T');
+    if (!t || t[1] < '0' || t[1] > '9' || t[4] < '0' || t[4] > '9') return false;
+    *h = (uint8_t)((t[1] - '0') * 10 + (t[2] - '0'));
+    *m = (uint8_t)((t[4] - '0') * 10 + (t[5] - '0'));
+    return true;
+}
+
+static uint8_t clamp_pct(double v)
+{
+    if (v < 0) return 0;
+    if (v > 100) return 100;
+    return (uint8_t)v;
+}
+
 static int fetch_openmeteo(const char *city)
 {
-    double lat = 0, lon = 0;
     snprintf(s_wx_note, sizeof(s_wx_note), "om:req");
-    static double s_lat, s_lon;
-    static char s_city_key[32];
+    if (om_locate(city) != 0) return -1;
+    const double lat = s_om_lat, lon = s_om_lon;
 
-    if (city && city[0]) {
-        if (strcmp(city, s_city_key) != 0) {
-            /* 城市名（可能中文，UTF-8）→ 百分号编码再查坐标；成功后缓存。 */
-            char esc[96], gurl[224];
-            url_escape(city, esc, sizeof(esc));
-            snprintf(gurl, sizeof(gurl),
-                     "http://geocoding-api.open-meteo.com/v1/search?name=%s"
-                     "&count=1&language=zh&format=json", esc);
-            if (http_text(gurl, s_wx_body, WX_BODY_CAP) <= 0 ||
-                !strstr(s_wx_body, "\"results\"") ||
-                !json_num_after(s_wx_body, "latitude", &lat) ||
-                !json_num_after(s_wx_body, "longitude", &lon)) {
-                ESP_LOGW(TAG, "geocode failed: %s", city);
-                return -1;
-            }
-            s_lat = lat;
-            s_lon = lon;
-            snprintf(s_city_key, sizeof(s_city_key), "%s", city);
-        } else {
-            lat = s_lat;
-            lon = s_lon;
-        }
-    } else {
-        /* 没填城市：出口 IP 定位；失败兜底德阳坐标（不拒绝服务）。 */
-        if (http_text("http://ip-api.com/json/?fields=status,lat,lon",
-                      s_wx_body, WX_BODY_CAP) > 0 &&
-            strstr(s_wx_body, "\"status\":\"success\"") &&
-            json_num_after(s_wx_body, "lat", &lat) &&
-            json_num_after(s_wx_body, "lon", &lon)) {
-            /* 定位成功 */
-        } else {
-            ESP_LOGW(TAG, "ip locate failed, fallback Deyang");
-            lat = 31.13;
-            lon = 104.40;
-        }
-        s_city_key[0] = '\0';
-    }
-
-    char url[384];
+    char url[420];
     snprintf(url, sizeof(url),
              "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code"
-             "&daily=weather_code,temperature_2m_max&forecast_days=3"
-             "&timezone=Asia%%2FShanghai", lat, lon);
+             "&current=temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,"
+             "wind_speed_10m,wind_direction_10m"
+             "&daily=weather_code,temperature_2m_max,temperature_2m_min,"
+             "precipitation_probability_max,sunrise,sunset"
+             "&hourly=temperature_2m,precipitation_probability"
+             "&forecast_days=4&timezone=Asia%%2FShanghai", lat, lon);
     const int n = http_text(url, s_wx_body, WX_BODY_CAP);
     if (n <= 0) {
         ESP_LOGW(TAG, "forecast http failed (%d)", n);
+        snprintf(s_wx_note, sizeof(s_wx_note), "om:net%d,e%d", n, s_wx_eno);
         return -2;
     }
 
     /* 只在 current 对象里找字段：current_units 里同名键的值是字符串（"°C"）。 */
     const char *cur = strstr(s_wx_body, "\"current\":{");
-    if (!cur) return -3;
+    if (!cur) { snprintf(s_wx_note, sizeof(s_wx_note), "om:parse"); return -3; }
 
     double t2 = 0, hum = 50, feel = 0, code = -1;
     if (!json_num_after(cur, "temperature_2m", &t2)) return -3;
@@ -548,38 +585,111 @@ static int fetch_openmeteo(const char *city)
     json_num_after(cur, "apparent_temperature", &feel);
     json_num_after(cur, "weather_code", &code);
 
-    /* 明/后两日预报：daily 数组 [0]=今天 [1]=明日 [2]=后日。 */
+    /* 风：km/h + 风向角度（current 块里） */
+    double wsp = 0, wdir = 0;
+    s_wx.wind_valid = json_num_after(cur, "wind_speed_10m", &wsp) &&
+                      json_num_after(cur, "wind_direction_10m", &wdir);
+    if (s_wx.wind_valid) {
+        s_wx.wind_kmh = (uint16_t)(wsp < 0 ? 0 : (wsp > 65535 ? 65535 : wsp));
+        s_wx.wind_dir_deg = (uint16_t)(((int)wdir % 360 + 360) % 360);
+    }
+
+    /* daily：[0]=今天 [1]=明天 [2]=后天 [3]=大后天 */
     const char *daily = strstr(s_wx_body, "\"daily\":{");
     s_wx.fc_valid = false;
+    s_wx.day3_valid = false;
     if (daily) {
-        double hi[2], cd[2];
-        bool ok = true;
-        for (int i = 0; i < 2; i++) {
-            ok &= json_arr_num(daily, "temperature_2m_max", i + 1, &hi[i]);
-            ok &= json_arr_num(daily, "weather_code", i + 1, &cd[i]);
+        double hi[4] = {0}, lo[4] = {0}, pop[4] = {0}, cd[4] = {0};
+        bool ok_hi = true, ok_cd = true;
+        for (int i = 0; i < 4; i++) {
+            double v = 0;
+            if (json_arr_num(daily, "temperature_2m_max", i, &v)) hi[i] = v; else ok_hi = false;
+            if (json_arr_num(daily, "temperature_2m_min", i, &v)) lo[i] = v;
+            if (json_arr_num(daily, "precipitation_probability_max", i, &v)) pop[i] = v;
+            if (json_arr_num(daily, "weather_code", i, &v)) cd[i] = v; else ok_cd = false;
         }
-        if (ok) {
+        if (ok_hi && ok_cd) {
+            s_wx.today_hi_c10 = celsius10(hi[0]);
+            s_wx.today_lo_c10 = celsius10(lo[0]);
+            s_wx.today_pop = clamp_pct(pop[0]);
             for (int i = 0; i < 2; i++) {
-                s_wx.fc_hi_c10[i] = celsius10(hi[i]);
-                s_wx.fc_cond[i] = map_wmo((int)cd[i]);
+                s_wx.fc_hi_c10[i] = celsius10(hi[i + 1]);
+                s_wx.fc_lo_c10[i] = celsius10(lo[i + 1]);
+                s_wx.fc_pop[i] = clamp_pct(pop[i + 1]);
+                s_wx.fc_cond[i] = map_wmo((int)cd[i + 1]);
             }
             s_wx.fc_valid = true;
+            s_wx.day3_hi_c10 = celsius10(hi[3]);
+            s_wx.day3_lo_c10 = celsius10(lo[3]);
+            s_wx.day3_pop = clamp_pct(pop[3]);
+            s_wx.day3_cond = map_wmo((int)cd[3]);
+            s_wx.day3_valid = true;
+        }
+    }
+
+    /* 今日日出日落（daily.sunrise / sunset 是 ISO 字符串数组） */
+    s_wx.sun_valid = false;
+    if (daily) {
+        const char *sr = json_arr_str_first(daily, "sunrise");
+        const char *ss = json_arr_str_first(daily, "sunset");
+        uint8_t sh, sm, eh, em;
+        if (sr && ss && parse_hhmm(sr, &sh, &sm) && parse_hhmm(ss, &eh, &em)) {
+            s_wx.sunrise_h = sh; s_wx.sunrise_m = sm;
+            s_wx.sunset_h = eh;  s_wx.sunset_m = em;
+            s_wx.sun_valid = true;
+        }
+    }
+
+    /* 分时：取「现在」起的 8 段，每段 +3 小时（覆盖到次日清晨）。
+       下标假设 hourly 数组从今天 00:00 开始（timezone=Asia/Shanghai 已设）。 */
+    s_wx.hourly_count = 0;
+    const char *hourly = strstr(s_wx_body, "\"hourly\":{");
+    if (hourly) {
+        struct tm now;
+        netdata_get_tm(&now);
+        for (int i = 0; i < 8; i++) {
+            const int idx = now.tm_hour + i * 3;
+            double tv = 0, pv = 0;
+            if (!json_arr_num(hourly, "temperature_2m", idx, &tv)) break;
+            json_arr_num(hourly, "precipitation_probability", idx, &pv);
+            s_wx.hourly_temp_c10[i] = celsius10(tv);
+            s_wx.hourly_pop[i] = clamp_pct(pv);
+            s_wx.hourly_count = (uint8_t)(i + 1);
         }
     }
 
     s_wx.temperature_c10 = celsius10(t2);
     s_wx.feels_like_c10 = celsius10(feel);
-    s_wx.humidity = (uint8_t)(hum < 0 ? 0 : (hum > 100 ? 100 : hum));
+    s_wx.humidity = clamp_pct(hum);
     s_wx.condition = map_wmo((int)code);
     snprintf(s_wx.summary, sizeof(s_wx.summary), "%s", wmo_summary((int)code));
     if (city && city[0]) snprintf(s_wx.city, sizeof(s_wx.city), "%s", city);
     s_wx.updated_unix = (uint64_t)time(NULL);
     s_wx.valid = true;
 
-    ESP_LOGI(TAG, "open-meteo: %.1fC feel=%.1f hum=%.0f%% code=%.0f",
-             t2, feel, hum, code);
+    ESP_LOGI(TAG, "open-meteo: %.1fC feel=%.1f hum=%.0f%% code=%.0f hourly=%u",
+             t2, feel, hum, code, (unsigned)s_wx.hourly_count);
     snprintf(s_wx_src, sizeof(s_wx_src), "openmeteo");
     return 0;
+}
+
+/* 空气质量：Open-Meteo air-quality 接口，纯 http。失败不影响天气主数据。 */
+static void fetch_aqi(const char *city)
+{
+    s_wx.aqi_valid = false;
+    if (om_locate(city) != 0) return;
+    char url[224];
+    snprintf(url, sizeof(url),
+             "http://air-quality-api.open-meteo.com/v1/air-quality"
+             "?latitude=%.4f&longitude=%.4f&current=us_aqi&timezone=Asia%%2FShanghai",
+             s_om_lat, s_om_lon);
+    if (http_text(url, s_wx_body, WX_BODY_CAP) <= 0) return;
+    const char *cur = strstr(s_wx_body, "\"current\":{");
+    double aqi = 0;
+    if (cur && json_num_after(cur, "us_aqi", &aqi)) {
+        s_wx.aqi = (int16_t)(aqi < 0 ? 0 : aqi);
+        s_wx.aqi_valid = true;
+    }
 }
 
 int netdata_weather_fetch(const char *city)
@@ -592,17 +702,30 @@ int netdata_weather_fetch(const char *city)
     snprintf(s_wx_note, sizeof(s_wx_note), "start");
 
     /* 三路依次尝试：uapis（HTTPS，字段最全）→ itboy（纯 HTTP，国内稳）
-       → Open-Meteo（纯 HTTP，海外可用）。任何一路成功就收手。 */
+       → Open-Meteo（纯 HTTP，海外可用）。任何一路成功就收手。
+       R1.4.4：uapis/itboy 没有分时/日出日落/降水概率，成功后再补一次
+       Open-Meteo 把扩展字段填上；补全失败就回滚，不影响主数据。 */
     int r = fetch_uapis(city);
     if (r != 0) {
         const int e1 = s_wx_eno;
         ESP_LOGW(TAG, "uapis failed (%d eno=%d), try itboy", r, e1);
         r = fetch_itboy(city);
-        if (r != 0) {
-            ESP_LOGW(TAG, "itboy failed (%d), try open-meteo", r);
-            r = fetch_openmeteo(city);
-        }
     }
+    if (r != 0) {
+        ESP_LOGW(TAG, "itboy failed (%d), try open-meteo", r);
+        r = fetch_openmeteo(city);
+    } else {
+        /* 主源是 uapis/itboy（字段不全，没体感/分时/日出日落）：每次都补全 Open-Meteo。
+           ★ 不能拿 hourly_count==0 当条件 —— 那是上一次成功留下的旧值，会骗人。 */
+        const weather_data_t bak = s_wx;
+        int ok = 0;
+        for (int attempt = 0; attempt < 3 && !ok; attempt++) {
+            if (attempt) vTaskDelay(pdMS_TO_TICKS(2000));
+            if (fetch_openmeteo(city) == 0) ok = 1;
+        }
+        if (!ok) s_wx = bak;
+    }
+    if (r == 0) fetch_aqi(city);
 
     s_wx_err = r;
     xSemaphoreGive(s_wx_lock);
