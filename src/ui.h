@@ -19,6 +19,9 @@
 /* 注意：本版（R1.4.3-7）按要求不做时钟模式，UI_TPL_CLOCK=7 仅保留编号占位，
    页面已无该模式、固件也不渲染；后续要恢复需同时改页面卡片与 screen 上限。 */
 #define UI_TPL_CLOCK       7   /* 保留编号，未启用 */
+/* 综合看板「每日」（R1.4.4）：大字号 + 天气/分时/3日/一周条。
+   页面暂未加卡片，可用 POST /api/screen tpl=8 直接调用。 */
+#define UI_TPL_DAILY       8   /* 综合看板 · 每日 */
 
 typedef struct {
     bool      time_valid;      /* 时间可信（NTP 同步过或页面手填过） */

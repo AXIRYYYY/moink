@@ -18,6 +18,8 @@
 #include <math.h>
 #include <string.h>
 
+#include "almanac.h"
+#include "pixelfont.h"
 #include "display_driver.h"
 #include "font_bitmap.h"
 #include "manual_canvas.h"
@@ -836,6 +838,301 @@ static void render_weather_three(const manual_canvas_t *c, const ui_data_t *d)
     draw_status(c, d);
 }
 
+/* ------------------------------------------------------ 综合看板「每日」（R1.4.5 像素字版）
+ * 大字版像素风格：日期大数字 + 当前天气 + 体感/湿度/风/降水/穿衣/空气 +
+ * 分时 8 段 + 未来 3 天 + 一周条 + 农历/节气/节日倒计时 + 日出日落。
+ * 字体用 pixelfont（fusion-12px 点阵），字号 = 12 的倍数。 */
+
+static int32_t px_w(const char *s, int32_t em)
+{
+    return pixfont_text_width(s, em, 2);
+}
+
+static void px_mid(const manual_canvas_t *c, int32_t x, int32_t mid_y,
+                   const char *s, int32_t em, uint8_t col)
+{
+    (void)pixfont_text_midline(c, x, mid_y, s, em, col);
+}
+
+static void px_right(const manual_canvas_t *c, int32_t right, int32_t mid_y,
+                     const char *s, int32_t em, uint8_t col)
+{
+    px_mid(c, right - px_w(s, em), mid_y, s, em, col);
+}
+
+static void px_center(const manual_canvas_t *c, int32_t cx, int32_t mid_y,
+                      const char *s, int32_t em, uint8_t col)
+{
+    px_mid(c, cx - px_w(s, em) / 2, mid_y, s, em, col);
+}
+
+/* 溢出保护：文本宽度超过 maxw 时，字号降一档（12 的倍数），最小 24。
+   用于所有字数可变的字段（负温度、三位数湿度、长节日名等）。 */
+static int32_t px_fit(const char *s, int32_t em, int32_t maxw)
+{
+    while (em > 24 && px_w(s, em) > maxw) em -= 12;
+    return em;
+}
+
+static const char *wind_dir_cn(uint16_t deg)
+{
+    static const char *const dir[8] = {
+        "北风", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风"
+    };
+    return dir[((deg + 225) % 360) / 45];
+}
+
+static int beaufort_from_kmh(uint16_t kmh)
+{
+    static const uint16_t lim[12] = { 1, 6, 12, 20, 29, 39, 50, 62, 75, 89, 103, 118 };
+    int b = 0;
+    while (b < 12 && kmh >= lim[b]) b++;
+    return b;
+}
+
+/* 综合看板的一周条（像素字）：星期在上、日期在下，今天黄底。 */
+static void draw_daily_week_bar(const manual_canvas_t *c, const struct tm *now,
+                                int32_t mid_ch, int32_t mid_num)
+{
+    const int32_t x0 = 16, x1 = c->width - 16;
+    const int32_t cell = (x1 - x0) / 7;
+    const int wd = weekday_index_monday_first(now);
+    struct tm monday = *now;
+    monday.tm_mday -= wd;
+    monday.tm_hour = 12;
+    monday.tm_min = 0;
+    mktime(&monday);
+    for (int i = 0; i < 7; i++) {
+        struct tm day = monday;
+        day.tm_mday += i;
+        day.tm_hour = 12;
+        mktime(&day);
+        const int32_t cx = x0 + i * cell + cell / 2;
+        const uint8_t col = i >= 5 ? RED : INK;
+        px_center(c, cx, mid_ch, WEEKDAY_CN[i], 24, col);
+        char digits[8];
+        snprintf(digits, sizeof(digits), "%u", (unsigned)day.tm_mday);
+        const int32_t nw = px_w(digits, 36);
+        if (i == wd)
+            manual_canvas_round_rect_fill(c, cx - nw / 2 - 12, mid_num - 22,
+                                          nw + 24, 48, 14, YEL);
+        px_center(c, cx, mid_num, digits, 36, INK);
+    }
+}
+
+static void render_daily_board(const manual_canvas_t *c, const ui_data_t *d)
+{
+    char line[96], v[48];
+    const int32_t L = 16, R = c->width - 16;
+    const weather_data_t *w = &d->weather;
+    const bool wx = w->valid;
+
+    /* 页眉：左「墨印 + 地点」，中间「M月D日 星期X」，右「更新 HH:MM」 */
+    px_mid(c, L, 29, "墨印", 24, INK);
+    {
+        char city[32];
+        const char *src = w->city[0] ? w->city : "";
+        size_t maxb = 12;   /* 地点最多 4 个汉字，给中间日期让位 */
+        size_t cn = strlen(src);
+        if (cn > maxb) {
+            cn = maxb;
+            while (cn > 0 && ((unsigned char)src[cn] & 0xC0) == 0x80) cn--;
+        }
+        memcpy(city, src, cn);
+        city[cn] = '\0';
+        if (city[0]) {
+            char cb[40];
+            snprintf(cb, sizeof(cb), " %s", city);
+            px_mid(c, L + 58, 29, cb, 24, INK);
+        }
+    }
+    if (d->time_valid) snprintf(line, sizeof(line), "更新 %02d:%02d", d->now.tm_hour, d->now.tm_min);
+    else               snprintf(line, sizeof(line), "等待校时");
+    px_right(c, R, 29, line, 24, INK);
+    /* 中间：实际日期（M月D日 星期X） */
+    snprintf(line, sizeof(line), "%d月%d日 %s", d->now.tm_mon + 1, d->now.tm_mday,
+             WEEKDAY_FULL[weekday_index_monday_first(&d->now)]);
+    px_center(c, c->width / 2, 29, line, px_fit(line, 24, 220), INK);
+    draw_rule(c, L, 46, c->width - 32);
+
+    /* 黄块 + 日期（120，与 6° 同高） */
+    char day[8];
+    snprintf(day, sizeof(day), "%u", (unsigned)d->now.tm_mday);
+    manual_canvas_round_rect_fill(c, L, 56, 144, 112, 14, YEL);
+    manual_canvas_round_rect(c, L, 56, 144, 112, 14, 3, INK);
+    px_center(c, L + 72, 112, day, 96, INK);   /* R1.4.5：日期缩到 80%（黄框大小不变），别抢主温度风头 */
+
+    /* R1.4.5 互换：大温度放最右；天气图标 + 描述挪到左边（原 6° 的位置） */
+    {
+        char tbuf[12];
+        int32_t temp_w;
+        if (wx) {
+            snprintf(tbuf, sizeof(tbuf), "%d°", temp_int(w->temperature_c10));
+            temp_w = px_w(tbuf, 132);
+            px_mid(c, R - temp_w, 104, tbuf, 132, INK);   /* 主温度放大到 132（k=11） */
+        } else {
+            temp_w = px_w("--", 108);
+            px_mid(c, R - temp_w, 100, "--", 108, INK);
+        }
+
+        /* 图标在左（原 6° 位置），描述在图标正下方；宽度受大温度左边界约束，超了降字号 */
+        manual_canvas_weather_glyph(c, 230, 86, 80, wx ? w->condition : WEATHER_UNKNOWN);
+        const char *cn = wx ? condition_cn(w->condition) : "等待更新";
+        const char *umb = wx ? umbrella_advice(w->condition) : "";
+        if (umb[0]) snprintf(line, sizeof(line), "%s·%s", cn, umb);
+        else        snprintf(line, sizeof(line), "%s", cn);
+        const int32_t maxw = (R - temp_w) - 176 - 8;
+        px_mid(c, 176, 148, line, px_fit(line, 48, maxw), RED);   /* 恢复：天气描述整行红色 */
+    }
+
+    /* 明细行 1：体感 / 湿度 / 风 */
+    if (wx) {
+        if (w->feels_like_c10 <= -999)
+            snprintf(line, sizeof(line), "体感-- 湿度%u%%", (unsigned)w->humidity);
+        else
+            snprintf(line, sizeof(line), "体感%d° 湿度%u%%", temp_int(w->feels_like_c10),
+                     (unsigned)w->humidity);
+        if (w->wind_valid) {
+            snprintf(v, sizeof(v), " %s%d级", wind_dir_cn(w->wind_dir_deg),
+                     beaufort_from_kmh(w->wind_kmh));
+            strncat(line, v, sizeof(line) - strlen(line) - 1);
+        }
+    } else {
+        snprintf(line, sizeof(line), "体感-- 湿度--");
+    }
+    px_mid(c, L, 188, line, px_fit(line, 36, R - L), INK);
+
+    /* 明细行 2：降水概率 / 穿衣 / 空气质量 */
+    if (wx) {
+        snprintf(line, sizeof(line), "降水%u%% %s", (unsigned)w->today_pop,
+                 dress_advice(w->temperature_c10));
+        if (w->aqi_valid) {
+            snprintf(v, sizeof(v), " 空气%d", (int)w->aqi);
+            strncat(line, v, sizeof(line) - strlen(line) - 1);
+        } else {
+            strncat(line, " 空气--", sizeof(line) - strlen(line) - 1);
+        }
+    } else {
+        snprintf(line, sizeof(line), "降水-- 穿衣-- 空气--");
+    }
+    px_mid(c, L, 226, line, px_fit(line, 36, R - L), INK);
+
+    draw_rule(c, L, 248, c->width - 32);
+
+    /* 分时天气：8 段（现在、+3h…），每列 时间 / 温度 / 降水概率 */
+    {
+        const int32_t colw = (R - L) / 8;
+        for (int i = 0; i < 8; i++) {
+            const int32_t cx = L + colw * i + colw / 2;
+            char hl[16];
+            if (i == 0) snprintf(hl, sizeof(hl), "现在");
+            else snprintf(hl, sizeof(hl), "%d时", (d->now.tm_hour + i * 3) % 24);
+            px_center(c, cx, 267, hl, px_fit(hl, 24, colw - 4), INK);
+            if (i < w->hourly_count) {
+                snprintf(line, sizeof(line), "%d°", temp_int(w->hourly_temp_c10[i]));
+                px_center(c, cx, 312, line, px_fit(line, 48, colw - 4), INK);
+                snprintf(v, sizeof(v), "%u%%", (unsigned)w->hourly_pop[i]);
+                px_center(c, cx, 359, v, px_fit(v, 36, colw - 4), RED);
+            } else {
+                px_center(c, cx, 312, "--", 48, INK);
+            }
+        }
+    }
+    draw_rule(c, L, 382, c->width - 32);
+
+    /* 未来 3 天：明天 / 后天 / 大后天 */
+    {
+        const int32_t colw = (R - L) / 3;
+        const char *labels[3] = { "明天", "后天", "大后天" };
+        for (int i = 0; i < 3; i++) {
+            const int32_t cx = L + colw * i + colw / 2;
+            bool have;
+            int hi, lo;
+            weather_condition_t cond;
+            uint8_t pop;
+            if (i < 2) {
+                have = w->fc_valid;
+                hi = w->fc_hi_c10[i]; lo = w->fc_lo_c10[i];
+                cond = w->fc_cond[i]; pop = w->fc_pop[i];
+            } else {
+                have = w->day3_valid;
+                hi = w->day3_hi_c10; lo = w->day3_lo_c10;
+                cond = w->day3_cond; pop = w->day3_pop;
+            }
+            px_center(c, cx, 411, labels[i], px_fit(labels[i], 36, colw - 8), INK);
+            if (have) {
+                manual_canvas_weather_glyph(c, cx, 458, 72, cond);
+                snprintf(line, sizeof(line), "%d~%d°", temp_int(hi), temp_int(lo));
+                px_center(c, cx, 516, line, px_fit(line, 48, colw - 8), INK);
+                snprintf(line, sizeof(line), "%s %u%%", condition_cn(cond), (unsigned)pop);
+                px_center(c, cx, 561, line, px_fit(line, 36, colw - 8), INK);
+            } else {
+                px_center(c, cx, 516, "--", 48, INK);
+            }
+        }
+    }
+    draw_rule(c, L, 582, c->width - 32);
+
+    /* 一周条 */
+    draw_daily_week_bar(c, &d->now, 601, 644);
+
+    /* 底部：农历+节气倒计时 / 节日倒计时+日出日落；最底 周数 + 在线状态 */
+    {
+        const int yy = d->now.tm_year + 1900;
+        const int mo = d->now.tm_mon + 1;
+        const int dd = d->now.tm_mday;
+        almanac_lunar_t lu;
+        almanac_lunar(yy, mo, dd, &lu);
+
+        if (lu.month > 0) {
+            snprintf(line, sizeof(line), "农历%s%s",
+                     almanac_month_name(lu.month), almanac_day_name(lu.day));
+            const char *tn = NULL;
+            int td = 0;
+            if (lu.jieqi && lu.jieqi[0]) {
+                snprintf(v, sizeof(v), " %s今日", lu.jieqi);
+                strncat(line, v, sizeof(line) - strlen(line) - 1);
+            } else if (almanac_next_term(yy, mo, dd, &tn, &td)) {
+                snprintf(v, sizeof(v), " %s%d天", tn, td);
+                strncat(line, v, sizeof(line) - strlen(line) - 1);
+            }
+        } else {
+            snprintf(line, sizeof(line), "农历--");
+        }
+        px_mid(c, L, 681, line, px_fit(line, 36, R - L), INK);
+
+        const char *fname = almanac_festival(yy, mo, dd, &lu);
+        if (fname && fname[0]) {
+            snprintf(line, sizeof(line), "今天%s", fname);
+        } else {
+            const char *fn = NULL;
+            int fd = 0;
+            if (almanac_next_festival(yy, mo, dd, &fn, &fd))
+                snprintf(line, sizeof(line), "%s%d天", fn, fd);
+            else
+                line[0] = '\0';
+        }
+        /* 去掉空格连写（如「平安夜8天日出06:48日落17:01」），避免字数多时溢出屏幕 */
+        if (w->sun_valid)
+            snprintf(v, sizeof(v), "日出%02d:%02d日落%02d:%02d",
+                     (int)w->sunrise_h, (int)w->sunrise_m, (int)w->sunset_h, (int)w->sunset_m);
+        else
+            snprintf(v, sizeof(v), "日出--:--日落--:--");
+        if (line[0]) {
+            strncat(line, v, sizeof(line) - strlen(line) - 1);
+            px_mid(c, L, 719, line, px_fit(line, 36, R - L), INK);
+        } else {
+            px_mid(c, L, 719, v, px_fit(v, 36, R - L), INK);
+        }
+
+        /* 最底行在屏幕圆角里：左右各内缩 16px（约 2/3 个字） */
+        snprintf(line, sizeof(line), "第%d周", week_of_year(&d->now));
+        px_mid(c, L + 16, 748, line, 24, INK);
+        px_right(c, R - 16, 748, d->wifi_online ? "在线" : "未连接", 24,
+                 d->wifi_online ? INK : RED);
+    }
+}
+
 /* ---------------------------------------------------------------- 入口 */
 
 bool ui_template_portrait(int tpl)
@@ -855,6 +1152,7 @@ static void draw_page(const manual_canvas_t *cv, int tpl, const ui_data_t *data)
     case UI_TPL_WEA_CARDS:  render_weather_cards(cv, data);     break;
     case UI_TPL_WEA_THREE:  render_weather_three(cv, data);     break;
     case UI_TPL_WEATHER:    render_weather_portrait(cv, data);  break;
+    case UI_TPL_DAILY:      render_daily_board(cv, data);       break;
     case UI_TPL_CAL_PORT:
     default:                render_calendar_portrait(cv, data); break;
     }
@@ -865,12 +1163,13 @@ static void draw_page(const manual_canvas_t *cv, int tpl, const ui_data_t *data)
  * 按当前模板决定旋转、把这些行裁出来；布局函数一行都没改。 */
 static int       s_strip_tpl;
 static const ui_data_t *s_strip_data;
+static bool      s_strip_flip;   /* 本轮渲染的 vrot 快照（ui_emit_frame 入口取一次） */
 
 static void emit_strip(int32_t y0, int32_t rows)
 {
     display_rotation_t rot;
     const bool portrait = ui_template_portrait(s_strip_tpl);
-    const bool flip = settings_get()->vrot != 0;
+    const bool flip = s_strip_flip;   /* 整轮快照，中途设置变化不影响本帧 */
 
     if (portrait) rot = flip ? ROTATION_90 : ROTATION_270;
     else          rot = flip ? ROTATION_180 : ROTATION_0;
@@ -888,9 +1187,10 @@ int ui_emit_frame(int tpl, const ui_data_t *data)
     static const ui_data_t empty;
 
     if (!data) data = &empty;
-    if (tpl < UI_TPL_CAL_PORT || tpl > UI_TPL_WEA_THREE) tpl = UI_TPL_CAL_PORT;
+    if (tpl < UI_TPL_CAL_PORT || tpl > UI_TPL_DAILY) tpl = UI_TPL_CAL_PORT;
 
     s_strip_tpl = tpl;
     s_strip_data = data;
+    s_strip_flip = settings_get()->vrot != 0;   /* 整轮只取一次 */
     return fb_render_frame(emit_strip);
 }
