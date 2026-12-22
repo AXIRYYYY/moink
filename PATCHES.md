@@ -1,0 +1,54 @@
+# PATCHES.md — 我们对官方 MoInk 的改动清单
+
+> 基线：`atunverse/moink` tag **R1.4.3**（commit 343c811）
+> 分支：`custom`（天气定制，2026-12-22 从 moink-src 移植）
+> 目的：每次合并官方更新时，照这份清单逐条核对，保证我们的改动不丢。
+>
+> **规矩**：以后每改一个官方文件，先在这里登记；蓝牙相关代码只写新文件（见 `ble` 分支）。
+
+## 一、改动总表（官方文件被修改的部分）
+
+| # | 文件 | 改了什么 | 为什么 | 合并时注意 |
+|---|---|---|---|---|
+| 1 | `CMakeLists.txt` | +2 行 `set(EXTRA_COMPONENT_DIRS .../src)` | 让原生 `idf.py` 能编译 | 若官方也加同配置，保留一份即可 |
+| 2 | `src/CMakeLists.txt` | 源文件加 `almanac.c pixelfont.c pixelfont_draw.c`；REQUIRES 加 `esp_driver_gpio esp_driver_spi esp_http_client` | 新模块与驱动依赖 | 官方新增源文件时两边都要保留 |
+| 3 | `src/weather_client.h` | 新增字段：体感/风/日出日落/分时/未来3天/AQI/降水% 等 | 综合看板要展示这些 | 官方若改结构体，按字段名手工合并 |
+| 4 | `src/netdata.c` | +193 行：Open-Meteo 补全取数（体感/分时/日出日落/降水%/风级/AQI，重试≤3次） | 原版天气字段不够看板用 | 官方若改取数逻辑，保留 Open-Meteo 补全段 |
+| 5 | `src/ui.h` | +3 行：`#define UI_TPL_DAILY 8` | 综合看板模板编号 | — |
+| 6 | `src/ui.c` | +302 行：综合看板 tpl=8 绘制（大字像素风：日期黄块+当前天气+体感/湿度/风/降水/穿衣/空气+分时8段+未来3天+一周条+农历/节气/节日倒计时+日出日落），含 `px_fit` 溢出保护 | 用户要的每日综合看板 | 官方若重排模板，把 tpl=8 段整体搬过去 |
+| 7 | `src/font_bitmap.c` | 字库从 ~435 扩到 475 字形（补 40 字，SourceHanSansCN-Medium.otf 生成） | tpl=8 用到的汉字 | 官方若更新字库，用 `tools/gen_font.py` 重生成 |
+| 8 | `src/epd_drv.h` | +1 行：`bool epd_vrot(void);` | 对外暴露 vrot 快照值 | — |
+| 9 | `src/epd_drv.c` | +34/-10 行：BUSY 下降沿判刷新失败；vrot 整轮快照（打包/写屏同值）；DRF 重试 | 刷新偶发上下颠倒/不刷的容错 | 官方若改刷新时序，保留这三处 |
+| 10 | `src/fb.c` | 4 处 `-1` 改 `-2`：区分「打包阶段失败」 | 上层据此决定能否重试显示 | 语义改动，合并时注意官方新返回值 |
+| 11 | `src/screen.c` | +70/-8 行：常在线模式（sleep_s=0 时在线任务每 30 秒检查→重绘）；刷新失败复用已打包帧每 30 秒重试，30 分钟后才重取数 | 常在线 + 刷屏失败自动重试 | 官方若改 screen 任务，保留这两条逻辑 |
+| 12 | `src/main.c` | ① `/api/settings` 返回加 `evrot`；② `/api/weather` 输出扩到 560 字节含全部新字段；③ `power_set_auto_wake` 条件改（常在线模式不强制深睡） | 给页面/看板供数据 + 常在线 | 三处小改，按注释定位 |
+| 13 | `src/settings.c` | 1 行：`sleep_s` 默认值 `SETT_SLEEP_3MIN` → `0`（常在线） | 新板没配网时不会 3 分钟睡死 | 官方改默认值时保留我们的 0 |
+| 14 | `page/src/01-style.css` | +5 行：tpl=8 卡片样式 | 页面加综合看板卡片 | — |
+| 15 | `page/src/02-body.html` | +4 行：`data-tpl=8` 卡片 | 同上 | — |
+| 16 | `src/index_html.h`、`page/index.html`、`page/index.dev.html` | 由 `page/build.py` + `tools/make_index_header.py` 重建 | 页面源码变更后的产物 | **别手改**，改 page/src 后重生成 |
+
+## 二、新增文件（官方没有的，合并零冲突）
+
+| 文件 | 行数 | 用途 |
+|---|---|---|
+| `src/pixelfont.c/.h` | 808+30 | 像素字库（432 字形数据 + 查询接口） |
+| `src/pixelfont_draw.c` | 84 | 像素字绘制（大字号） |
+| `src/almanac.c/.h` | 145+31 | 农历/节气/节日（离线 2025-2074） |
+| `src/almanac_data.h` | 696 | 农历/节气数据表 |
+| `page/src/45-screen.js` | 327 | 页面「刷屏/看板」逻辑 |
+
+## 三、未移植的文件（有意跳过）
+
+| 文件 | 原因 |
+|---|---|
+| `sdkconfig` / `sdkconfig.old` | 本机生成物，已在 .gitignore；由 `sdkconfig.defaults` 重新生成 |
+| `fonts/SourceHanSansCN-Medium.otf` | 字体源文件（大二进制），重新生成字库时按 `fonts/README.md` 下载 |
+| `docs/images/preview-*.png` | 文档预览图，不影响功能，保留官方版 |
+
+## 四、合并官方更新的标准流程
+
+1. `git fetch upstream`
+2. `git checkout custom && git merge upstream/main`
+3. 冲突 → 照上表逐条核对保住改动
+4. `idf.py build` 通过 → 备用板刷整包（merged 写 0x0）验收：取数 / tpl=8 渲染 / 30 分钟自刷新
+5. 通过后推回 fork，并在本文件补记本次合并
