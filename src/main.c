@@ -41,6 +41,7 @@
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
+#include "esp_netif.h"
 #include "esp_sleep.h"
 #include "nvs_flash.h"
 #include "esp_http_server.h"
@@ -1715,13 +1716,17 @@ void app_main(void)
              (unsigned)esp_get_minimum_free_heap_size());
 
     frame_init();
-    netif_ap_init();
-    /* R1.3.5：STA 连接任务独立跑，连不上只影响「能否上网」，不影响热点与本地功能。 */
-    netif_sta_start();
-    captive_dns_start();
-
-    /* custom（2026-12-22 步骤 3）：BLE 开关。默认关；打开后启动 NimBLE GATT 服务。 */
-    if (settings_get()->ble_on) ble_svc_start();
+    if (settings_get()->ble_on) {
+        /* 纯蓝牙模式（custom 2026-12-22 步骤 3）：不起 WiFi（SoftAP / STA / 门户），
+           内存与射频全留给 BLE。只初始化 lwIP，httpd 仍启动（无网卡，外部不可达）。 */
+        esp_netif_init();
+        ble_svc_start();
+    } else {
+        netif_ap_init();
+        /* R1.3.5：STA 连接任务独立跑，连不上只影响「能否上网」，不影响热点与本地功能。 */
+        netif_sta_start();
+        captive_dns_start();
+    }
 
     ESP_LOGE(TAG, "[heap] post-net free=%u largest=%u min=%u",
              (unsigned)esp_get_free_heap_size(),

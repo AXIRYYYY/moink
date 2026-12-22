@@ -37,6 +37,8 @@
 | 20 | `src/settings.h/.c` | 新增 `ble_on` 字段（NVS 键 `ble_on`，默认 0）+ `settings_set_ble()` | BLE 开关，默认关不影响现役 | 官方若改 settings 结构，把字段/函数带上 |
 | 21 | `src/main.c` | include `ble_svc.h`；app_main 一行钩子 `if (ble_on) ble_svc_start()`；`/api/info` 加 `ble_on/ble_run/ble_pass`；`/api/settings` 读写 `ble_on` | 启动与观测 | 按注释定位四处 |
 | 22 | `src/CMakeLists.txt` | 加 `ble_svc.c` 源文件 + `bt` 依赖 | 编译新模块 | 官方若加源文件两边都保留 |
+| 23 | `src/settings.c`（顺带修上游 bug） | 修 `ESP_LOGI("remote mode=%u url='%s' slot=%d", ...)` 参数与格式串不匹配（`%u` 收到字符串指针、`%s` 收到整数） | 开 INFO 日志时必崩（Load access fault）——上游潜伏 bug，我们调试 BLE 时踩到 | 官方若修了同一处，保留官方版即可 |
+| 24 | `src/main.c` | `ble_on=1` 时**纯蓝牙模式**：跳过 `netif_ap_init/netif_sta_start/captive_dns_start`，只 `esp_netif_init()` + `ble_svc_start()` | BLE+WiFi 共存时堆仅 ~24KB，WiFi 连不上还触发 NAPT 断言崩溃（`ip_napt_init`）；纯蓝牙模式内存充裕 | 官方若改 app_main 网络初始化段，保留这个 if/else |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 
