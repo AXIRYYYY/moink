@@ -26,6 +26,7 @@
 | 14 | `page/src/01-style.css` | +5 行：tpl=8 卡片样式 | 页面加综合看板卡片 | — |
 | 15 | `page/src/02-body.html` | +4 行：`data-tpl=8` 卡片 | 同上 | — |
 | 16 | `src/index_html.h`、`page/index.html`、`page/index.dev.html` | 由 `page/build.py` + `tools/make_index_header.py` 重建 | 页面源码变更后的产物 | **别手改**，改 page/src 后重生成 |
+| 17 | `.gitignore` | 追加 `build/`、`sdkconfig` 两行 | 官方漏了这两项，防止本机编译产物误入库 | 合并时保留这两行 |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 
