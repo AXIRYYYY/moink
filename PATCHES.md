@@ -39,6 +39,7 @@
 | 22 | `src/CMakeLists.txt` | 加 `ble_svc.c` 源文件 + `bt` 依赖 | 编译新模块 | 官方若加源文件两边都保留 |
 | 23 | `src/settings.c`（顺带修上游 bug） | 修 `ESP_LOGI("remote mode=%u url='%s' slot=%d", ...)` 参数与格式串不匹配（`%u` 收到字符串指针、`%s` 收到整数） | 开 INFO 日志时必崩（Load access fault）——上游潜伏 bug，我们调试 BLE 时踩到 | 官方若修了同一处，保留官方版即可 |
 | 24 | `src/main.c` | `ble_on=1` 时**纯蓝牙模式**：跳过 `netif_ap_init/netif_sta_start/captive_dns_start`，只 `esp_netif_init()` + `ble_svc_start()` | BLE+WiFi 共存时堆仅 ~24KB，WiFi 连不上还触发 NAPT 断言崩溃（`ip_napt_init`）；纯蓝牙模式内存充裕 | 官方若改 app_main 网络初始化段，保留这个 if/else |
+| 25 | `src/ui.c`（修上游 bug） | 删掉 `s_strip_flip` 与 emit_strip 里的 vrot 翻转，自渲染旋转固定 `portrait ? ROTATION_270 : ROTATION_0` | 上游 R1.4.3 画图层与写屏层各翻 180° 两次相抵，vrot 开关对自渲染模板无效；改为写屏层唯一生效 | 官方若修同一处，保留官方版并回测 vrot |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 

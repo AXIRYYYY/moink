@@ -1163,16 +1163,15 @@ static void draw_page(const manual_canvas_t *cv, int tpl, const ui_data_t *data)
  * 按当前模板决定旋转、把这些行裁出来；布局函数一行都没改。 */
 static int       s_strip_tpl;
 static const ui_data_t *s_strip_data;
-static bool      s_strip_flip;   /* 本轮渲染的 vrot 快照（ui_emit_frame 入口取一次） */
 
 static void emit_strip(int32_t y0, int32_t rows)
 {
-    display_rotation_t rot;
+    /* vrot（180°）不在画图层处理：写屏层 epd_set_vrot() 已负责整帧翻转。
+       上游 R1.4.3 曾在这里按 vrot 再转一次，与写屏层叠成两次 180° 正好抵消，
+       导致页面「上下颠倒」开关对设备自渲染模板完全无效（传图只翻一次所以没暴露）。
+       旋转只由写屏层一处生效：传图 / 自渲染 / 局部刷三条路径行为一致。 */
     const bool portrait = ui_template_portrait(s_strip_tpl);
-    const bool flip = s_strip_flip;   /* 整轮快照，中途设置变化不影响本帧 */
-
-    if (portrait) rot = flip ? ROTATION_90 : ROTATION_270;
-    else          rot = flip ? ROTATION_180 : ROTATION_0;
+    display_rotation_t rot = portrait ? ROTATION_270 : ROTATION_0;
 
     manual_canvas_t cv;
     if (!manual_canvas_init(&cv, rot)) return;
@@ -1191,6 +1190,5 @@ int ui_emit_frame(int tpl, const ui_data_t *data)
 
     s_strip_tpl = tpl;
     s_strip_data = data;
-    s_strip_flip = settings_get()->vrot != 0;   /* 整轮只取一次 */
     return fb_render_frame(emit_strip);
 }
