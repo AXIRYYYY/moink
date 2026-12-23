@@ -1416,6 +1416,8 @@ static void idle_monitor_task(void *arg)
     (void)arg;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
+        /* 纯蓝牙模式（ble_on=1）：永不深睡（深睡会断 BLE / 关串口）。 */
+        if (settings_get()->ble_on) continue;
         if (!power_should_sleep()) continue;
 
         const moink_settings_t *st = settings_get();
@@ -1669,9 +1671,13 @@ void app_main(void)
     s_wake_bits = power_wakeup_causes();
     s_wake_src  = wake_src_from_bits(s_wake_bits);
     /* 常在线模式（sleep_s==0，直插电源）：不要自动唤醒档，否则 180s 后会被强制深睡；
-       此时改由 screen.c 的常在线定时任务按看板节奏重绘。 */
-    power_set_auto_wake(s_wake_src == WAKE_SRC_TIMER ||
-                        (screen_auto_enabled() && settings_get()->sleep_s != 0));
+       此时改由 screen.c 的常在线定时任务按看板节奏重绘。
+       ★ 纯蓝牙模式（ble_on=1，2026-12-23 实测踩坑）：软重启后 wake_src 会被误判成
+       TIMER → 自动唤醒档会在 180s 后把 BLE 也一起睡掉（串口消失、配对失败）。
+       蓝牙模式下永远不走自动唤醒、也不睡（见 idle_monitor_task）。 */
+    power_set_auto_wake(!settings_get()->ble_on &&
+                        (s_wake_src == WAKE_SRC_TIMER ||
+                         (screen_auto_enabled() && settings_get()->sleep_s != 0)));
     /* R1.4.3-17：按键唤醒只是看一眼 → 保留原定刷新的剩余档期，不把节奏推后。 */
     if (s_wake_src == WAKE_SRC_BUTTON) power_keep_auto_schedule();
     switch (s_wake_src) {

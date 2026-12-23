@@ -283,9 +283,12 @@ void ble_svc_start(void)
     ble_hs_cfg.sm_bonding = 1;
     ble_hs_cfg.sm_mitm = 1;
     ble_hs_cfg.sm_sc = 1;
-    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
-    ble_sm_configure_static_passkey(s_passkey, true);
+    /* 3.5 第②级假设：只分配加密键（ENC），不再要身份键（ID）。 */
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC;
+    /* 3.5 第①级假设：不用静态配对码接口（NimBLE 自动注入）。
+       改为 DISPLAY_ONLY + MITM → 由 BLE_GAP_EVENT_PASSKEY_ACTION(DISP) 回调手动注入配对码。 */
+    (void)s_passkey;
 
     ble_svc_gap_init();
     ble_svc_gatt_init();
