@@ -93,6 +93,11 @@ int  frame_blob_commit_display(uint16_t w, uint16_t h);
 void frame_blob_abort(void);
 uint32_t frame_blob_bytes(void);
 
+/* custom（步骤 4 · BLE 推图）：收尾并交给显示任务（与 /api/frame 同一收尾逻辑）。
+   调用方已完成 frame_blob_begin + append(头+载荷) 且 CRC 校验过。
+   返回 0 = 成功（显示任务随后整屏刷新）；-1 = flush 失败（已 abort）。 */
+int frame_ble_commit(uint16_t w, uint16_t h);
+
 /* 把 scratch 内容（头+载荷）映射成只读指针，供远程 PUT 直接发送。
    成功返回基址（含 16 B 帧头），失败 NULL。调用方用完必须 frame_blob_unmap()。 */
 const uint8_t *frame_blob_map(void);

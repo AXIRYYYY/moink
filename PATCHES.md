@@ -40,6 +40,7 @@
 | 23 | `src/settings.c`（顺带修上游 bug） | 修 `ESP_LOGI("remote mode=%u url='%s' slot=%d", ...)` 参数与格式串不匹配（`%u` 收到字符串指针、`%s` 收到整数） | 开 INFO 日志时必崩（Load access fault）——上游潜伏 bug，我们调试 BLE 时踩到 | 官方若修了同一处，保留官方版即可 |
 | 24 | `src/main.c` | `ble_on=1` 时**纯蓝牙模式**：跳过 `netif_ap_init/netif_sta_start/captive_dns_start`，只 `esp_netif_init()` + `ble_svc_start()` | BLE+WiFi 共存时堆仅 ~24KB，WiFi 连不上还触发 NAPT 断言崩溃（`ip_napt_init`）；纯蓝牙模式内存充裕 | 官方若改 app_main 网络初始化段，保留这个 if/else |
 | 25 | `src/ui.c`（修上游 bug） | 删掉 `s_strip_flip` 与 emit_strip 里的 vrot 翻转，自渲染旋转固定 `portrait ? ROTATION_270 : ROTATION_0` | 上游 R1.4.3 画图层与写屏层各翻 180° 两次相抵，vrot 开关对自渲染模板无效；改为写屏层唯一生效 | 官方若修同一处，保留官方版并回测 vrot |
+| 26 | `src/frame.h`、`src/frame.c` | 新增 `frame_ble_commit(w,h)`：与 `/api/frame` 同一收尾（scr_flush → 解锁 → 置几何 → 唤醒 display_task） | BLE 推图通道（步骤 4）复用 HTTP 收帧/显示链路 | 官方若重构 frame 收尾，把该函数同步 |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 
@@ -50,7 +51,7 @@
 | `src/almanac.c/.h` | 145+31 | 农历/节气/节日（离线 2025-2074） |
 | `src/almanac_data.h` | 696 | 农历/节气数据表 |
 | `page/src/45-screen.js` | 327 | 页面「刷屏/看板」逻辑 |
-| `src/ble_svc.c/.h` | ~330 | BLE GATT 服务（Service `6d6f696e-…-0001`：INFO/CTRL/DATA/STATUS，静态配对码+绑定+加密） |
+| `src/ble_svc.c/.h` | ~600 | BLE GATT 服务（Service `6d6f696e-…-0001`：INFO/CTRL/DATA/STATUS）；步骤4 推图协议：CTRL BEGIN/END/ABORT/EXIT_BLE + DATA 分片(seq LE u32+≤200B) + CRC16 校验 → `frame_ble_commit`；动态配对码(DISP 注入) + 绑定 + 写加密 |
 
 ## 三、未移植的文件（有意跳过）
 

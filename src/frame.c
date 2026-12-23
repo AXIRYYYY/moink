@@ -185,6 +185,21 @@ int frame_blob_commit_display(uint16_t w, uint16_t h)
     return r;
 }
 
+/* custom（步骤 4 · BLE 推图）：与 /api/frame 上传路径同一收尾 ——
+   flush 落盘 → 解锁 → 置当前几何 → 唤醒 display_task 异步整屏刷新。 */
+int frame_ble_commit(uint16_t w, uint16_t h)
+{
+    if (scr_flush() != 0) {
+        frame_blob_abort();
+        return -1;
+    }
+    s_fw = w;
+    s_fh = h;
+    xSemaphoreGive(s_fb_mutex);
+    xSemaphoreGive(s_frame_ready);
+    return 0;
+}
+
 /* ---------------- 生命周期 ---------------- */
 
 void frame_init(void)

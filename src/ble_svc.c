@@ -19,9 +19,15 @@
 
 #include "esp_log.h"
 #include "esp_mac.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #include "version.h"
 #include "ble_svc.h"
+#include "frame.h"
+#include "epd_drv.h"
+#include "settings.h"
+#include "power.h"
 
 #include "nimble/nimble_port.h"
 #include "nimble/nimble_port_freertos.h"
@@ -56,11 +62,196 @@ static uint16_t s_status_handle;
 static uint32_t s_passkey;
 static char     s_name[24];
 static bool     s_started;
+static bool     s_status_sub;   /* 客户端已订阅 STATUS 通知 */
+
+/* ---------------- 步骤 4：BLE 推图接收状态 ----------------
+ * 协议（与 HTTP /api/frame 同一帧格式：16B 头 + 2bpp 载荷，CRC16 校验）：
+ *   CTRL 写  [0x01 total_u32 LE]  BEGIN（调 frame_blob_begin 擦 scratch、拿帧锁）
+ *            [0x02]               END  （校验总长/CRC → frame_ble_commit 唤醒显示任务）
+ *            [0x03]               ABORT（丢弃本次接收，释放帧锁）
+ *            [0x0A]               EXIT_BLE（ble_on=0 并重启 → 回到 WiFi 模式；写加密保护）
+ *   DATA 写  [seq_u32 LE][payload ≤200B]  顺序分片；先到的前 16 字节是帧头
+ *   STATUS 通知 {"state":"idle|rx|refresh|err","got":n,"total":m,"err":e}
+ */
+#define BLE_CHUNK_MAX    200u
+#define BLE_FRAME_MAX    (FRAME_HDR_LEN + 120000u)
+
+static bool     s_rx_active;
+static bool     s_rx_hdr_done;
+static uint32_t s_rx_total;      /* 16 + 载荷长度 */
+static uint32_t s_rx_got;
+static uint32_t s_rx_seq;        /* 下一个期望的分片序号（从 0 起） */
+static uint16_t s_rx_crc;        /* 载荷 CRC16（初值 0xFFFF） */
+static uint16_t s_rx_crc_hdr;    /* 帧头里声明的 CRC16 */
+static uint16_t s_rx_w, s_rx_h;
+static uint8_t  s_rx_hdr[FRAME_HDR_LEN];
+static uint32_t s_rx_hdr_got;
 
 void ble_store_config_init(void);
 
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
 static void ble_advertise(void);
+static void ble_notify(const char *state, uint32_t got, uint32_t total, int err);
+
+/* ---------------- 步骤 4：推图接收 ---------------- */
+
+/* CRC-16/CCITT-FALSE（与 frame.c 完全一致：poly 0x1021、init 0xFFFF、无反射/异或）。 */
+static uint16_t ble_crc16_update(uint16_t crc, const uint8_t *d, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        crc ^= (uint16_t)d[i] << 8;
+        for (int b = 0; b < 8; b++)
+            crc = (crc & 0x8000) ? (uint16_t)((crc << 1) ^ 0x1021)
+                                 : (uint16_t)(crc << 1);
+    }
+    return crc;
+}
+
+static void ble_rx_reset(bool abort_blob)
+{
+    if (abort_blob && s_rx_active) frame_blob_abort();
+    s_rx_active = false;
+    s_rx_hdr_done = false;
+    s_rx_got = 0;
+    s_rx_total = 0;
+    s_rx_seq = 0;
+    s_rx_crc = 0xFFFF;
+    s_rx_crc_hdr = 0;
+    s_rx_hdr_got = 0;
+}
+
+static void ble_on_ctrl(const uint8_t *d, uint16_t n)
+{
+    const uint8_t op = d[0];
+
+    if (op == 0x01) {                              /* BEGIN */
+        if (n < 5) { ble_notify("err", 0, 0, 1); return; }
+        const uint32_t total = (uint32_t)d[1] | ((uint32_t)d[2] << 8) |
+                               ((uint32_t)d[3] << 16) | ((uint32_t)d[4] << 24);
+        if (s_rx_active) ble_rx_reset(true);
+        if (total < FRAME_HDR_LEN + 1u || total > BLE_FRAME_MAX) {
+            ble_notify("err", 0, total, 2);
+            return;
+        }
+        if (frame_blob_begin(total) != 0) {        /* 帧锁被占/擦除失败 */
+            ble_notify("err", 0, total, 3);
+            return;
+        }
+        ble_rx_reset(false);
+        s_rx_active = true;
+        s_rx_total = total;
+        ESP_LOGI(TAG, "rx begin total=%lu", (unsigned long)total);
+        ble_notify("rx", 0, total, 0);
+        return;
+    }
+
+    if (op == 0x02) {                              /* END */
+        if (!s_rx_active) { ble_notify("err", 0, 0, 4); return; }
+        const uint32_t got = s_rx_got, total = s_rx_total;
+        int err = 0;
+        if (got != total)          err = 5;        /* 没收齐 */
+        else if (!s_rx_hdr_done)   err = 6;        /* 头不完整/非法 */
+        else if (s_rx_crc != s_rx_crc_hdr) err = 7; /* CRC 不符 */
+        if (err) {
+            s_rx_active = false;
+            ble_rx_reset(true);
+            ble_notify("err", got, total, err);
+            return;
+        }
+        const uint16_t w = s_rx_w, h = s_rx_h;
+        s_rx_active = false;
+        if (frame_ble_commit(w, h) != 0) {
+            ble_notify("err", got, total, 8);
+            return;
+        }
+        ESP_LOGI(TAG, "frame committed %ux%u (%lu bytes)", w, h, (unsigned long)total);
+        ble_notify("refresh", got, total, 0);
+        return;
+    }
+
+    if (op == 0x03) {                              /* ABORT */
+        s_rx_active = false;
+        ble_rx_reset(true);
+        ble_notify("idle", 0, 0, 0);
+        return;
+    }
+
+    if (op == 0x0A) {                              /* EXIT_BLE：回 WiFi 模式 */
+        ESP_LOGI(TAG, "exit ble -> ble_on=0, restart");
+        settings_set_ble(0);
+        ble_notify("idle", 0, 0, 0);
+        vTaskDelay(pdMS_TO_TICKS(200));
+        power_restart();
+        return;
+    }
+
+    ble_notify("err", 0, 0, 9);                    /* 未知命令 */
+}
+
+static void ble_on_data(const uint8_t *d, uint16_t n)
+{
+    if (n < 5) { ble_notify("err", s_rx_got, s_rx_total, 10); return; }
+    if (!s_rx_active) { ble_notify("err", 0, 0, 11); return; }
+
+    const uint32_t seq = (uint32_t)d[0] | ((uint32_t)d[1] << 8) |
+                         ((uint32_t)d[2] << 16) | ((uint32_t)d[3] << 24);
+    const uint16_t pn = (uint16_t)(n - 4);
+    const uint8_t *p = d + 4;
+
+    if (seq != s_rx_seq || (uint32_t)pn > s_rx_total - s_rx_got) {
+        const uint32_t got = s_rx_got, total = s_rx_total;
+        s_rx_active = false;
+        ble_rx_reset(true);
+        ble_notify("err", got, total, 12);
+        return;
+    }
+
+    /* 先到的是 16 字节帧头：攒够就解析校验（魔数/版本/几何/载荷长度）。 */
+    uint16_t take_hdr = 0;
+    if (s_rx_hdr_got < FRAME_HDR_LEN) {
+        uint32_t need = FRAME_HDR_LEN - s_rx_hdr_got;
+        take_hdr = (uint16_t)(pn < need ? pn : need);
+        memcpy(s_rx_hdr + s_rx_hdr_got, p, take_hdr);
+        s_rx_hdr_got += take_hdr;
+        if (s_rx_hdr_got == FRAME_HDR_LEN) {
+            s_rx_hdr_done = true;
+            const uint8_t *h = s_rx_hdr;
+            const uint16_t w  = (uint16_t)((h[4] << 8) | h[5]);
+            const uint16_t hh = (uint16_t)((h[6] << 8) | h[7]);
+            const uint32_t plen = ((uint32_t)h[8] << 24) | ((uint32_t)h[9] << 16) |
+                                  ((uint32_t)h[10] << 8) | h[11];
+            s_rx_crc_hdr = (uint16_t)((h[12] << 8) | h[13]);
+            const bool ok = (h[0] == FRAME_MAGIC0 && h[1] == FRAME_MAGIC1 &&
+                             (h[2] == FRAME_FMT_VERSION || h[2] == FRAME_FMT_VERSION_NATIVE) &&
+                             plen + FRAME_HDR_LEN == s_rx_total &&
+                             epd_frame_geom_ok(w, hh, plen));
+            if (!ok) {
+                const uint32_t got = s_rx_got, total = s_rx_total;
+                s_rx_active = false;
+                ble_rx_reset(true);
+                ble_notify("err", got, total, 13);
+                return;
+            }
+            s_rx_w = w;
+            s_rx_h = hh;
+        }
+    }
+
+    /* 载荷部分累加 CRC（帧头之后的所有字节）。 */
+    if (pn > take_hdr)
+        s_rx_crc = ble_crc16_update(s_rx_crc, p + take_hdr, (size_t)(pn - take_hdr));
+
+    if (frame_blob_append(p, (int)pn) != 0) {
+        const uint32_t got = s_rx_got, total = s_rx_total;
+        s_rx_active = false;
+        ble_rx_reset(true);
+        ble_notify("err", got, total, 14);
+        return;
+    }
+
+    s_rx_got += pn;
+    s_rx_seq++;
+}
 
 /* ---------------- GATT 访问回调 ---------------- */
 
@@ -85,13 +276,12 @@ static int ble_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     }
 
     if (ctxt->op == BLE_GATT_ACCESS_OP_WRITE_CHR) {
+        uint8_t d[BLE_CHUNK_MAX + 8];
         uint16_t len = 0;
-        uint8_t head[8] = {0};
-        ble_hs_mbuf_to_flat(ctxt->om, head, sizeof(head), &len);
-        ESP_LOGI(TAG, "write chr=%d attr=%u len=%u first=%02x",
-                 which, (unsigned)attr_handle, (unsigned)len,
-                 len ? (unsigned)head[0] : 0);
-        /* 步骤 3 只收不发；步骤 4 在这里接分片重组 + 刷屏。 */
+        if (ble_hs_mbuf_to_flat(ctxt->om, d, sizeof(d), &len) != 0 || len == 0)
+            return BLE_ATT_ERR_INVALID_ATTR_VALUE_LEN;
+        if (which == 2)      ble_on_ctrl(d, len);
+        else if (which == 3) ble_on_data(d, len);
         return 0;
     }
 
@@ -116,7 +306,8 @@ static const struct ble_gatt_svc_def s_svcs[] = {
             }, {
                 .uuid = &UUID_CHR_DATA.u,
                 .access_cb = ble_gatt_access,
-                .flags = BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP |
+                         BLE_GATT_CHR_F_WRITE_ENC,
                 .arg = (void *)(intptr_t)3,
             }, {
                 .uuid = &UUID_CHR_STATUS.u,
@@ -135,11 +326,16 @@ static const struct ble_gatt_svc_def s_svcs[] = {
 
 /* ---------------- STATUS 通知 ---------------- */
 
-static void ble_notify_status(void)
+static void ble_notify(const char *state, uint32_t got, uint32_t total, int err)
 {
-    if (s_conn == BLE_HS_CONN_HANDLE_NONE || s_status_handle == 0) return;
-    static const char *j = "{\"state\":\"idle\",\"got\":0,\"total\":0,\"err\":0}";
-    struct os_mbuf *om = ble_hs_mbuf_from_flat(j, (uint16_t)strlen(j));
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE || s_status_handle == 0 || !s_status_sub)
+        return;
+    char j[96];
+    int n = snprintf(j, sizeof(j),
+                     "{\"state\":\"%s\",\"got\":%lu,\"total\":%lu,\"err\":%d}",
+                     state, (unsigned long)got, (unsigned long)total, err);
+    if (n <= 0) return;
+    struct os_mbuf *om = ble_hs_mbuf_from_flat(j, (uint16_t)n);
     if (!om) return;
     ble_gatts_notify_custom(s_conn, s_status_handle, om);
 }
@@ -199,7 +395,8 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
         ESP_LOGI(TAG, "subscribe attr=%u notify=%d",
                  (unsigned)event->subscribe.attr_handle,
                  (int)event->subscribe.cur_notify);
-        if (event->subscribe.cur_notify) ble_notify_status();
+        s_status_sub = event->subscribe.cur_notify != 0;
+        if (s_status_sub) ble_notify("idle", 0, 0, 0);
         return 0;
 
     case BLE_GAP_EVENT_MTU:
