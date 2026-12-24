@@ -1670,14 +1670,14 @@ void app_main(void)
        现在上电 → 渲染完 → 进深睡挂定时器 → 以后按间隔自动醒。 */
     s_wake_bits = power_wakeup_causes();
     s_wake_src  = wake_src_from_bits(s_wake_bits);
-    /* 常在线模式（sleep_s==0，直插电源）：不要自动唤醒档，否则 180s 后会被强制深睡；
-       此时改由 screen.c 的常在线定时任务按看板节奏重绘。
-       ★ 纯蓝牙模式（ble_on=1，2026-12-23 实测踩坑）：软重启后 wake_src 会被误判成
-       TIMER → 自动唤醒档会在 180s 后把 BLE 也一起睡掉（串口消失、配对失败）。
-       蓝牙模式下永远不走自动唤醒、也不睡（见 idle_monitor_task）。 */
-    power_set_auto_wake(!settings_get()->ble_on &&
-                        (s_wake_src == WAKE_SRC_TIMER ||
-                         (screen_auto_enabled() && settings_get()->sleep_s != 0)));
+    /* 常在线模式（sleep_s==0，直插电源）与纯蓝牙模式（ble_on=1）：**永远不进自动唤醒档**。
+       原因：软重启后 wake_src 会被误判成 TIMER（2026-12-23/24 实测），自动唤醒档会在 180s
+       后强制深睡 → 网页连不上（.236）/ BLE 断（串口消失）。
+       常在线时改由 screen.c 的 screen_online_task 按节奏重绘；BLE 模式不睡见 idle_monitor_task。 */
+    const moink_settings_t *st_aw = settings_get();
+    const bool always_online = (st_aw->sleep_s == 0);
+    power_set_auto_wake(!st_aw->ble_on && !always_online &&
+                        (s_wake_src == WAKE_SRC_TIMER || screen_auto_enabled()));
     /* R1.4.3-17：按键唤醒只是看一眼 → 保留原定刷新的剩余档期，不把节奏推后。 */
     if (s_wake_src == WAKE_SRC_BUTTON) power_keep_auto_schedule();
     switch (s_wake_src) {
