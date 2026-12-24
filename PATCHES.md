@@ -41,6 +41,7 @@
 | 24 | `src/main.c` | `ble_on=1` 纯蓝牙模式（不起 WiFi；且永不走自动唤醒/永不深睡：idle_monitor 跳过、auto_wake 强制关）；另 `sleep_s==0` 常在线模式强制不进自动唤醒档 | BLE+WiFi 共存堆仅 ~24KB 且 NAPT 断言崩；软重启后 wake_src 误判 TIMER 致 180s 深睡（.236 网页失联、.207 BLE 断，2026-12-23/24 两次踩坑） | 官方若改 app_main 网络初始化/唤醒档判断，保留这几处 |
 | 25 | `src/ui.c`（修上游 bug） | 删掉 `s_strip_flip` 与 emit_strip 里的 vrot 翻转，自渲染旋转固定 `portrait ? ROTATION_270 : ROTATION_0` | 上游 R1.4.3 画图层与写屏层各翻 180° 两次相抵，vrot 开关对自渲染模板无效；改为写屏层唯一生效 | 官方若修同一处，保留官方版并回测 vrot |
 | 26 | `src/frame.h`、`src/frame.c` | 新增 `frame_ble_commit(w,h)`：与 `/api/frame` 同一收尾（scr_flush → 解锁 → 置几何 → 唤醒 display_task） | BLE 推图通道（步骤 4）复用 HTTP 收帧/显示链路 | 官方若重构 frame 收尾，把该函数同步 |
+| 27 | `src/version.h` | `MOINK_VERSION` `R1.4.3` → `R1.4.3-ble1`（仅版本串后缀，契约 api=2 不变） | 设备 `/api/info` 一眼能看出是蓝牙定制版（发布标签同名） | 官方升版时按 `R1.4.3-bleN` 延续 |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 
@@ -52,6 +53,8 @@
 | `src/almanac_data.h` | 696 | 农历/节气数据表 |
 | `page/src/45-screen.js` | 327 | 页面「刷屏/看板」逻辑 |
 | `src/ble_svc.c/.h` | ~600 | BLE GATT 服务（Service `6d6f696e-…-0001`：INFO/CTRL/DATA/STATUS）；步骤4 推图协议：CTRL BEGIN/END/ABORT/EXIT_BLE + DATA 分片(seq LE u32+≤200B) + CRC16 校验 → `frame_ble_commit`；动态配对码(DISP 注入) + 绑定 + 写加密 |
+| `BLE-README.md` | ~110 行 | 蓝牙定制版使用/刷机/配对/协议说明（发布用） |
+| `tools/ble_push.py` | ~140 行 | 独立推图脚本（bleak，扫 MoInk-*/配对已就绪/分片推图） |
 
 ## 三、未移植的文件（有意跳过）
 

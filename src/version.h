@@ -487,6 +487,7 @@
  *   ⑥ 本版新增：去掉体感温度，改为「穿衣建议 + 带伞/防滑提示」（温度六档 + 现象判断）。
  */
 #define MOINK_API_VERSION   2
-#define MOINK_VERSION       "R1.4.3"
+/* custom/ble 分支：版本后缀 -ble1 标示纯蓝牙定制版（基于官方 R1.4.3 + ble 定制）。 */
+#define MOINK_VERSION       "R1.4.3-ble1"
 
 #endif /* MOINK_VERSION_H */
