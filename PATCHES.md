@@ -42,6 +42,7 @@
 | 25 | `src/ui.c`（修上游 bug） | 删掉 `s_strip_flip` 与 emit_strip 里的 vrot 翻转，自渲染旋转固定 `portrait ? ROTATION_270 : ROTATION_0` | 上游 R1.4.3 画图层与写屏层各翻 180° 两次相抵，vrot 开关对自渲染模板无效；改为写屏层唯一生效 | 官方若修同一处，保留官方版并回测 vrot |
 | 26 | `src/frame.h`、`src/frame.c` | 新增 `frame_ble_commit(w,h)`：与 `/api/frame` 同一收尾（scr_flush → 解锁 → 置几何 → 唤醒 display_task） | BLE 推图通道（步骤 4）复用 HTTP 收帧/显示链路 | 官方若重构 frame 收尾，把该函数同步 |
 | 27 | `src/version.h` | `MOINK_VERSION` `R1.4.3` → `R1.4.3-ble1`（仅版本串后缀，契约 api=2 不变） | 设备 `/api/info` 一眼能看出是蓝牙定制版（发布标签同名） | 官方升版时按 `R1.4.3-bleN` 延续 |
+| 28 | `README.md`（仅 ble 分支） | 顶部加「本 fork 说明」块（指向 BLE-README/PATCHES/Release/分支结构） | 让 fork 首页一眼看出是蓝牙定制版（默认分支切到 ble 后显示） | 官方若改 README 顶部，保留该说明块在最前 |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 

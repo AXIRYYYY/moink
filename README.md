@@ -1,5 +1,16 @@
 # 墨印 · MoInk
 
+> ## 🔧 本仓库是蓝牙定制版 fork（`AXIRYYYY/moink` · 默认分支 `ble`）
+>
+> 基于上游 [atunverse/moink](https://github.com/atunverse/moink)（R1.4.3）二次开发，新增 **纯蓝牙推图模式**（ESP32-C3 NimBLE + 6 位配对码 + 绑定 + 写加密）、**综合看板模板 tpl=8**、常在线模式，并修复了上游 vrot / 软重启深睡两个 bug。
+>
+> - 📖 使用 / 刷机 / 配对说明：[**BLE-README.md**](BLE-README.md)
+> - 📦 固件下载：[**Release · R1.4.3-ble1**](https://github.com/AXIRYYYY/moink/releases/tag/R1.4.3-ble1)
+> - 🧾 相对官方改了什么（逐文件清单）：[**PATCHES.md**](PATCHES.md) · 对比：[main...ble](https://github.com/AXIRYYYY/moink/compare/main...ble)
+> - 🌿 分支：`main` = 纯官方（可随时 Sync fork）→ `custom` = 天气/综合看板定制 → `ble` = 蓝牙定制版（默认分支）
+>
+> <sub>下方为官方原版 README，未改动。</sub>
+
 > **把喜欢的瞬间，放在身边。**
 > 基于 ESP32-C3 与华为拆机四色电子墨水屏（768×552，黑 / 白 / 黄 / 红）的电子拍立得、桌面相框与随身挂件。
 
