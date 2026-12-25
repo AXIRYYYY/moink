@@ -189,6 +189,11 @@ typedef struct {
     /* custom 分支（2026-12-22 步骤 3）：BLE 开关（NVS 键 "ble_on"）。
        默认 0 = 关闭；打开后启动 NimBLE GATT 服务（ble_svc_start）。 */
     uint8_t     ble_on;
+
+    /* R1.4.4-ble2（六方评审 A4a）：纯蓝牙配对码（随机 6 位，NVS 键 "ble_pass"）。
+       0 = 尚未生成，settings_init() 首次会生成并存盘；恢复出厂擦掉后换新码。
+       不再由 MAC 推导（广播名带 MAC、公式公开 = 钥匙贴在门上）。 */
+    uint32_t    ble_pass;
 } moink_settings_t;
 
 void settings_init(void);
@@ -251,6 +256,9 @@ esp_err_t settings_set_setup_done(uint8_t v);
 
 /* custom 分支（2026-12-22 步骤 3）：BLE 开关（0 = 关，1 = 开）。 */
 esp_err_t settings_set_ble(uint8_t v);
+
+/* R1.4.4-ble2（评审 A4a）：当前随机配对码（6 位十进制，首次开机生成并存 NVS）。 */
+uint32_t settings_ble_pass(void);
 
 /* ---------------- 实验项与远程图槽（R1.4.0） ---------------- */
 

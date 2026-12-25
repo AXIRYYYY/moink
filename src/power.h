@@ -88,6 +88,11 @@ void power_lock_release(void);
    定时唤醒」复位，自锁电平由 LP 域跨复位保持。所有主动重启都必须走这里。 */
 void power_restart(void);
 
+/* R1.4.4-ble2（评审 A1）：本次启动是否来自 power_restart() 软重启；
+   读取后清零（只生效一次）。app_main 在判定唤醒来源后立刻取，
+   是软重启就当上电/复位处理，不再误判成定时唤醒。 */
+bool power_soft_restart_take(void);
+
 /* 当前是否处于自锁（电池供电）状态。 */
 bool power_self_locked(void);
 

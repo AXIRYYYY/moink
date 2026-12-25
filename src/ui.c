@@ -1192,3 +1192,27 @@ int ui_emit_frame(int tpl, const ui_data_t *data)
     s_strip_data = data;
     return fb_render_frame(emit_strip);
 }
+
+/* ---- R1.4.4-ble2（六方评审 A4a）：纯蓝牙开机「配对码」画面 ----------------
+ * 纯蓝牙模式（ble_on=1）开机时把 6 位随机配对码刷到屏上；忘码拔插 USB 重看。
+ * 像素字库只收录了源码字符串里出现过的汉字，「连接配对」四字在库中，故用作标题。 */
+static uint32_t s_strip_passkey;
+
+static void emit_ble_code_strip(int32_t y0, int32_t rows)
+{
+    manual_canvas_t cv;
+    if (!manual_canvas_init(&cv, ROTATION_270)) return;
+    manual_canvas_clip_rows(&cv, y0, rows);
+    manual_canvas_clear(&cv, PAPER);
+    const int32_t cx = cv.width / 2;
+    char code[8];
+    snprintf(code, sizeof(code), "%06u", (unsigned)s_strip_passkey);
+    px_center(&cv, cx, 250, "连接配对", 48, INK);
+    px_center(&cv, cx, 450, code, 132, INK);
+}
+
+int ui_emit_ble_passkey(uint32_t passkey)
+{
+    s_strip_passkey = passkey;
+    return fb_render_frame(emit_ble_code_strip);
+}

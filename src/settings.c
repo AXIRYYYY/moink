@@ -4,6 +4,8 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
+#include "esp_random.h"     /* R1.4.4-ble2（评审 A4a/A4b）：随机配对码 / 热点密码 */
+#include "sdkconfig.h"      /* CONFIG_BT_ENABLED（A4c） */
 #include <string.h>
 
 static const char *TAG = "settings";
@@ -148,6 +150,7 @@ void settings_init(void)
     read_u8("napt_on", &s_cfg.napt_on);
     read_u8("setup", &s_cfg.setup_done);   /* R1.4.1：无此键 = 未引导 */
     read_u8("ble_on", &s_cfg.ble_on);      /* custom：无此键 = 关闭 */
+    read_u32("ble_pass", &s_cfg.ble_pass); /* R1.4.4-ble2（A4a）：无此键 = 待生成 */
     if (s_ok) {
         size_t need = 0;
         if (nvs_get_blob(s_nvs, "wlist", NULL, &need) == ESP_OK &&
@@ -182,6 +185,18 @@ void settings_init(void)
         ESP_LOGW(TAG, "defaults migrated: timeout=180s, action=off");
     }
 
+    /* R1.4.4-ble2（评审 A4a）：配对码首次开机随机生成存 NVS（不再由 MAC 推导）。
+       恢复出厂会擦掉该键 → 下次开机换新码；旧设备升级已有键则沿用。 */
+    if (s_cfg.ble_pass == 0 || s_cfg.ble_pass >= 1000000u) {
+        s_cfg.ble_pass = (uint32_t)(esp_random() % 1000000u);
+        if (s_cfg.ble_pass == 0) s_cfg.ble_pass = 1;
+        if (s_ok) {
+            nvs_set_u32(s_nvs, "ble_pass", s_cfg.ble_pass);
+            nvs_commit(s_nvs);
+        }
+        ESP_LOGW(TAG, "ble passkey generated: %06u", (unsigned)s_cfg.ble_pass);
+    }
+
     /* R1.2.0：旧值不再做兼容归一；越界一律回落到默认档。 */
     if (s_cfg.panel >= EPD_PANEL_COUNT) s_cfg.panel = DEFAULTS.panel;
     /* R1.4.2：上下颠倒收进固件（原页面本地开关作废），档位只认 0/1。 */
@@ -203,6 +218,24 @@ void settings_init(void)
     s_cfg.net_on  = s_cfg.net_on  ? 1 : 0;
     s_cfg.napt_on = s_cfg.napt_on ? 1 : 0;
     s_cfg.setup_done = s_cfg.setup_done ? 1 : 0;
+
+    /* R1.4.4-ble2（六方评审 A4b）：默认开放热点太危险（连上就能读配对码、推图、改设置）。
+       已配置设备（setup_done=1）若没设过热点密码，这里随机生成 8 位存 NVS → 热点变 WPA2。
+       首次开机（setup_done=0）暂不设密码：那时用户还没别处可查密码，留开放热点完成
+       首次配置；配置完（setup_done 写 1）下次开机自动上锁。 /api/info 会显示 ap_pass。 */
+    if (s_cfg.setup_done && s_cfg.ap_pass[0] == '\0') {
+        static const char cs[] = "abcdefghjkmnpqrstuvwxyz23456789";
+        char pw[9];
+        for (int i = 0; i < 8; i++)
+            pw[i] = cs[(unsigned)(esp_random() % (uint32_t)(sizeof(cs) - 1))];
+        pw[8] = '\0';
+        strlcpy(s_cfg.ap_pass, pw, sizeof(s_cfg.ap_pass));
+        if (s_ok) {
+            nvs_set_str(s_nvs, "ap_pass", s_cfg.ap_pass);
+            nvs_commit(s_nvs);
+        }
+        ESP_LOGW(TAG, "AP password generated: %s", s_cfg.ap_pass);
+    }
 
     /* R1.4.0：越界一律回落默认（远程模式非法 = 关闭） */
     if (s_cfg.remote_mode > SETT_REMOTE_MF) s_cfg.remote_mode = SETT_REMOTE_OFF;
@@ -385,6 +418,9 @@ esp_err_t settings_set_ble(uint8_t v)
     settings_commit();
     return ESP_OK;
 }
+
+/* R1.4.4-ble2（评审 A4a）：随机配对码读取。 */
+uint32_t settings_ble_pass(void) { return s_cfg.ble_pass; }
 
 esp_err_t settings_set_ap(const char *ssid, const char *pass)
 {
@@ -578,6 +614,19 @@ void settings_factory_reset(void)
         nvs_erase_all(s_nvs);
         nvs_commit(s_nvs);
     }
+#if CONFIG_BT_ENABLED
+    /* R1.4.4-ble2（六方评审 A4c）：蓝牙配对绑定存在 NimBLE 自己的 NVS 命名空间
+       "nimble_bond"，上面擦 moink 命名空间时碰不到它 —— 小偷配过的钥匙还会留在锁芯里，
+       恢复出厂后照样能重连。这里把那个命名空间一并擦掉（只擦 NVS，不依赖 NimBLE 运行）。 */
+    {
+        nvs_handle_t h = 0;
+        if (nvs_open("nimble_bond", NVS_READWRITE, &h) == ESP_OK) {
+            nvs_erase_all(h);
+            nvs_commit(h);
+            nvs_close(h);
+        }
+    }
+#endif
     s_cfg = DEFAULTS;
     ESP_LOGW(TAG, "factory reset: nvs namespace erased");
 }

@@ -54,6 +54,7 @@
 #include "settings.h"
 #include "netdata.h"
 #include "screen.h"
+#include "ui.h"             /* R1.4.4-ble2（A4a）：ui_emit_ble_passkey 配对码画面 */
 #include "netif_ap.h"
 #include "captive.h"
 #include "frame.h"
@@ -293,7 +294,8 @@ static esp_err_t info_handler(httpd_req_t *req)
         "\"net_on\":%u,\"napt\":%s,\"sta_connected\":%s,"
         "\"sta_ssid\":\"%s\",\"sta_ip\":\"%s\",\"sta_rssi\":%d,\"usb\":%s,"
         "\"disp\":%s,\"clearing\":%s,\"setup_done\":%u,"
-        "\"ble_on\":%u,\"ble_run\":%u,\"ble_pass\":\"%06" PRIu32 "\"}",
+        "\"ble_on\":%u,\"ble_run\":%u,\"ble_pass\":\"%06" PRIu32 "\","
+        "\"ap_pass\":\"%s\"}",
         MOINK_VERSION, MOINK_VERSION, MOINK_API_VERSION,
         epd_panel_name((epd_panel_t)s->panel), (unsigned)s->gpio_preset,
         (unsigned long)esp_get_free_heap_size(), power_battery_mv(),
@@ -309,7 +311,8 @@ static esp_err_t info_handler(httpd_req_t *req)
         frame_displaying() ? "true" : "false",
         s_clearing ? "true" : "false",
         s->setup_done,
-        s->ble_on, ble_svc_running() ? 1u : 0u, ble_svc_passkey());
+        s->ble_on, ble_svc_running() ? 1u : 0u, ble_svc_passkey(),
+        s->ap_pass);
     if (n < 0 || n >= (int)sizeof(buf)) buf[sizeof(buf) - 1] = '\0';
 
     httpd_resp_set_type(req, "application/json");
@@ -1634,6 +1637,18 @@ static void button_task(void *arg)
 
 /* ---------------- 主入口 ---------------- */
 
+/* R1.4.4-ble2（评审 A4a）：纯蓝牙模式下把 6 位随机配对码刷到屏上。
+   刷屏要几十秒，放独立任务，不阻塞 app_main 起其他任务。 */
+static void ble_code_task(void *arg)
+{
+    (void)arg;
+    const uint32_t pass = settings_ble_pass();
+    const int r = ui_emit_ble_passkey(pass);
+    /* 生产日志级别是 ERROR，用 LOGE 才看得见（USB 串口旁路也可读到配对码）。 */
+    ESP_LOGE(TAG, "[ble] passkey screen -> %d (pass=%06u)", r, (unsigned)pass);
+    vTaskDelete(NULL);
+}
+
 void app_main(void)
 {
     /* ★ 自锁脚先定态、不导通（R1.3.6）：栅极有下拉，复位后 MOS 本就是断的，
@@ -1681,6 +1696,13 @@ void app_main(void)
        现在上电 → 渲染完 → 进深睡挂定时器 → 以后按间隔自动醒。 */
     s_wake_bits = power_wakeup_causes();
     s_wake_src  = wake_src_from_bits(s_wake_bits);
+    /* R1.4.4-ble2（评审 A1）：软重启（power_restart 用 100ms 定时深睡模拟复位）醒来必带
+       TIMER 位；这里认出是自己人，按「上电/复位」处理，不当作定时唤醒。
+       必须在下面的 power_set_auto_wake() 之前，否则 auto_wake 会被误算成 true。 */
+    if (power_soft_restart_take()) {
+        s_wake_src  = WAKE_SRC_POWER_ON;
+        s_wake_bits = 0;
+    }
     /* 常在线模式（sleep_s==0，直插电源）与纯蓝牙模式（ble_on=1）：**永远不进自动唤醒档**。
        原因：软重启后 wake_src 会被误判成 TIMER（2026-12-23/24 实测），自动唤醒档会在 180s
        后强制深睡 → 网页连不上（.236）/ BLE 断（串口消失）。
@@ -1740,6 +1762,9 @@ void app_main(void)
            内存与射频全留给 BLE。只初始化 lwIP，httpd 仍启动（无网卡，外部不可达）。 */
         esp_netif_init();
         ble_svc_start();
+        /* R1.4.4-ble2（评审 A4a）：把随机配对码刷到屏上（忘码拔插 USB 重看）。 */
+        if (xTaskCreate(ble_code_task, "ble_code", 8192, NULL, 3, NULL) != pdPASS)
+            ESP_LOGW(TAG, "ble passkey screen task create failed");
     } else {
         netif_ap_init();
         /* R1.3.5：STA 连接任务独立跑，连不上只影响「能否上网」，不影响热点与本地功能。 */
@@ -1789,8 +1814,11 @@ void app_main(void)
        R1.4.3-17：**按键唤醒不重绘** —— 用户只是看一眼屏，水墨屏本来就留着上一帧；
        按键唤醒时 WiFi 还没连上，重绘只会把天气刷成「等待更新」，观感更差。
        定时唤醒（自动刷新） / 上电复位照旧渲染。 */
-    if (s_wake_src != WAKE_SRC_BUTTON) {
+    if (s_wake_src != WAKE_SRC_BUTTON && !settings_get()->ble_on) {
         screen_boot();
+    } else if (settings_get()->ble_on) {
+        /* R1.4.4-ble2（A4a）：纯蓝牙模式开机显示配对码画面（ble_code_task），不渲染看板。 */
+        ESP_LOGI(TAG, "ble mode: skip auto screen render (passkey screen takes over)");
     } else {
         ESP_LOGI(TAG, "button wake: keep last frame, skip auto render");
     }

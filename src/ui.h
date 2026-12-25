@@ -37,4 +37,7 @@ int ui_emit_frame(int tpl, const ui_data_t *data);
 /* 模板在竖屏下是否是竖向页面（决定旋转角度）。 */
 bool ui_template_portrait(int tpl);
 
+/* R1.4.4-ble2（评审 A4a）：纯蓝牙开机画面 —— 把 6 位配对码刷到屏上。 */
+int ui_emit_ble_passkey(uint32_t passkey);
+
 #endif /* MOINK_UI_H */

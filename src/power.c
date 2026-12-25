@@ -28,6 +28,14 @@ static const char *TAG = "power";
 RTC_DATA_ATTR static uint64_t s_next_refresh_us;
 static uint64_t s_keep_remaining_us;   /* 本次启动要补给下一次睡眠的剩余档期 */
 
+/* R1.4.4-ble2（六方评审 A1）：软重启标志。
+   power_restart() 不是真复位，而是「定时深睡 100ms 再醒」——醒来后
+   esp_sleep_get_wakeup_causes() 必然带 TIMER，会被 app_main 误判成「定时唤醒」→
+   打开 auto_wake → 180s 窗口到点强制深睡（网页失联 / BLE 断）。
+   RTC 内存跨深睡保留、真断电才丢：置 1 表示「这次醒来是我们自己的软重启」，
+   app_main 取走后当上电/复位处理（power_soft_restart_take）。 */
+RTC_DATA_ATTR static uint8_t s_soft_restart;
+
 /* 电池分压 1M:1M => Vbat = Vpin * (1M+1M)/1M = Vpin * 2.0（比值与 100k:100k 相同）。
    ⚠️ 分压比是板级硬件事实：换板 / 改电阻必须同步改这里，否则电量整体偏移。
    ⚠️ 1M 高阻源（≈500k 输出阻抗）会让 ADC 读数偏低：ADC 端建议并联 100nF 到地，
@@ -285,9 +293,18 @@ void power_restart(void)
     gpio_hold_en((gpio_num_t)PIN_SELF_LOCK);
     gpio_deep_sleep_hold_en();
 
+    s_soft_restart = 1;                             /* 告诉下一次启动：这是软重启，不是定时唤醒 */
     esp_sleep_enable_timer_wakeup(100ULL * 1000);   /* 100 ms 后醒来 = 重启 */
     vTaskDelay(pdMS_TO_TICKS(60));                  /* 等日志与 HTTP 应答发完 */
     esp_deep_sleep_start();
+}
+
+/* 本次启动是否来自 power_restart()（读取后清零，只生效一次）。 */
+bool power_soft_restart_take(void)
+{
+    const bool v = (s_soft_restart != 0);
+    s_soft_restart = 0;
+    return v;
 }
 
 int power_battery_mv(void)

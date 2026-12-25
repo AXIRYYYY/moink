@@ -63,6 +63,7 @@ static uint32_t s_passkey;
 static char     s_name[24];
 static bool     s_started;
 static bool     s_status_sub;   /* 客户端已订阅 STATUS 通知 */
+static volatile bool s_exit_ble;  /* 已收到 EXIT_BLE：等断链事件后再重启（评审 A3） */
 
 /* ---------------- 步骤 4：BLE 推图接收状态 ----------------
  * 协议（与 HTTP /api/frame 同一帧格式：16B 头 + 2bpp 载荷，CRC16 校验）：
@@ -180,7 +181,15 @@ static void ble_on_ctrl(const uint8_t *d, uint16_t n)
         ESP_LOGI(TAG, "exit ble -> ble_on=0, restart");
         settings_set_ble(0);
         ble_notify("idle", 0, 0, 0);
-        vTaskDelay(pdMS_TO_TICKS(200));
+        /* 评审 A3：先优雅断链（等 DISCONNECT 事件到了再重启），别让链路凭空消失。
+           断链失败/本来没连接 → 兜底直接重启。 */
+        s_exit_ble = true;
+        if (s_conn != BLE_HS_CONN_HANDLE_NONE) {
+            vTaskDelay(pdMS_TO_TICKS(60));         /* 让通知与这次写的应答先发出去 */
+            if (ble_gap_terminate(s_conn, BLE_ERR_REM_USER_CONN_TERM) == 0)
+                return;                            /* 重启交给 DISCONNECT 分支 */
+        }
+        vTaskDelay(pdMS_TO_TICKS(100));
         power_restart();
         return;
     }
@@ -380,6 +389,16 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
     case BLE_GAP_EVENT_DISCONNECT:
         ESP_LOGI(TAG, "disconnected reason=%d", event->disconnect.reason);
         s_conn = BLE_HS_CONN_HANDLE_NONE;
+        /* 评审 A2：传图/接收中途断线 → 必须收掉半截会话、还帧锁；
+           否则独占帧锁一直悬着，本机看板重绘 / 按键切图全部卡住。 */
+        if (s_rx_active) ble_rx_reset(true);
+        s_status_sub = false;
+        if (s_exit_ble) {
+            /* 评审 A3：EXIT_BLE 的优雅断链已完成 → 现在才重启（回 WiFi 模式） */
+            vTaskDelay(pdMS_TO_TICKS(120));
+            power_restart();
+            return 0;
+        }
         ble_advertise();
         return 0;
 
@@ -448,15 +467,16 @@ static void ble_host_task(void *param)
 
 /* ---------------- 对外 API ---------------- */
 
-/* 设备名与配对码都由 MAC 推导；不依赖 BLE 是否已启动（/api/info 随时能显示）。 */
+/* 设备名由 MAC 推导；不依赖 BLE 是否已启动（/api/info 随时能显示）。
+   R1.4.4-ble2（六方评审 A4a）：配对码改为首次开机随机 6 位、存 NVS（settings_ble_pass），
+   进入蓝牙模式时刷在屏幕上；不再由 MAC 推导（MAC 在广播里可见、公式公开 = 钥匙贴门上）。 */
 static void ble_ensure_identity(void)
 {
     if (s_name[0]) return;
     uint8_t mac[6] = {0};
     esp_read_mac(mac, ESP_MAC_WIFI_STA);
     snprintf(s_name, sizeof(s_name), "MoInk-%02X%02X", mac[4], mac[5]);
-    /* 静态配对码：MAC 末 3 字节转十进制取后 6 位（每块板不同）。 */
-    s_passkey = (((uint32_t)mac[3] << 16) | ((uint32_t)mac[4] << 8) | mac[5]) % 1000000u;
+    s_passkey = settings_ble_pass();
 }
 
 void ble_svc_start(void)
@@ -501,6 +521,9 @@ void ble_svc_start(void)
 
     s_started = true;
     ESP_LOGI(TAG, "BLE started: name=%s passkey=%06" PRIu32, s_name, s_passkey);
+    /* 生产日志级别是 ERROR：用 LOGE 把配对码也打到串口（USB 插着时可看）。 */
+    ESP_LOGE(TAG, "[ble] start name=%s passkey=%06" PRIu32 " (screen shows it; replug USB to re-show)",
+             s_name, s_passkey);
 }
 
 bool ble_svc_running(void) { return s_started; }

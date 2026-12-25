@@ -41,8 +41,21 @@
 | 24 | `src/main.c` | `ble_on=1` 纯蓝牙模式（不起 WiFi；且永不走自动唤醒/永不深睡：idle_monitor 跳过、auto_wake 强制关）；另 `sleep_s==0` 常在线模式强制不进自动唤醒档 | BLE+WiFi 共存堆仅 ~24KB 且 NAPT 断言崩；软重启后 wake_src 误判 TIMER 致 180s 深睡（.236 网页失联、.207 BLE 断，2026-12-23/24 两次踩坑） | 官方若改 app_main 网络初始化/唤醒档判断，保留这几处 |
 | 25 | `src/ui.c`（修上游 bug） | 删掉 `s_strip_flip` 与 emit_strip 里的 vrot 翻转，自渲染旋转固定 `portrait ? ROTATION_270 : ROTATION_0` | 上游 R1.4.3 画图层与写屏层各翻 180° 两次相抵，vrot 开关对自渲染模板无效；改为写屏层唯一生效 | 官方若修同一处，保留官方版并回测 vrot |
 | 26 | `src/frame.h`、`src/frame.c` | 新增 `frame_ble_commit(w,h)`：与 `/api/frame` 同一收尾（scr_flush → 解锁 → 置几何 → 唤醒 display_task） | BLE 推图通道（步骤 4）复用 HTTP 收帧/显示链路 | 官方若重构 frame 收尾，把该函数同步 |
-| 27 | `src/version.h` | `MOINK_VERSION` `R1.4.3` → `R1.4.3-ble1`（仅版本串后缀，契约 api=2 不变） | 设备 `/api/info` 一眼能看出是蓝牙定制版（发布标签同名） | 官方升版时按 `R1.4.3-bleN` 延续 |
+| 27 | `src/version.h` | `MOINK_VERSION` 加 `-bleN` 后缀（当前 `R1.4.4-ble2`；契约 api=2 不变） | 设备 `/api/info` 一眼能看出是蓝牙定制版（发布标签同名） | 官方升版时按 `R<上游版本>-bleN` 延续 |
 | 28 | `README.md`（仅 ble 分支） | 顶部加「本 fork 说明」块（指向 BLE-README/PATCHES/Release/分支结构） | 让 fork 首页一眼看出是蓝牙定制版（默认分支切到 ble 后显示） | 官方若改 README 顶部，保留该说明块在最前 |
+
+### R1.4.4-ble2 第一批整改（2026-12-25 六方评审 A1~A4）
+
+| # | 文件 | 改了什么 | 为什么 | 合并时注意 |
+|---|---|---|---|---|
+| 29 | `src/power.c/.h`、`src/main.c` | **A1**：`power.c` 加 `RTC_DATA_ATTR s_soft_restart`（`power_restart()` 置 1）+ `power_soft_restart_take()`；`main.c` 判完 `s_wake_src` 立刻取走→强制 `WAKE_SRC_POWER_ON`、`s_wake_bits=0` | 软重启（100ms 深睡模拟复位）醒来恒带 TIMER 位 → 被误判「定时唤醒」→ auto_wake 打开 → 180s 窗口到点强制深睡（EXIT_BLE 后失联的根因） | 官方若重构唤醒来源判定，保留这次调用（须在 `power_set_auto_wake` 之前） |
+| 30 | `src/ble_svc.c` | **A2**：`BLE_GAP_EVENT_DISCONNECT` 分支加 `if (s_rx_active) ble_rx_reset(true); s_status_sub=false;` | 传图中途断线要收掉半截会话、还帧锁；否则独占帧锁悬空，本机看板重绘/按键全卡 | — |
+| 31 | `src/ble_svc.c` | **A3**：EXIT_BLE 改为「写 ble_on=0 → 发 idle 通知 → 等 60ms → `ble_gap_terminate` → DISCONNECT 事件里再 `power_restart`」（原为 200ms 裸重启） | 优雅断链，客户端看到正常断开而非凭空消失 | — |
+| 32 | `src/settings.h/.c`、`src/ble_svc.c`、`src/ui.c`、`src/ui.h`、`src/main.c` | **A4a**：`ble_pass` 字段（NVS 键）+ 首次随机 6 位生成（`esp_random()%1000000`）+ `settings_ble_pass()`；`ble_ensure_identity()` 改读 NVS（删 MAC 推导）；新增 `ui_emit_ble_passkey()`（「连接配对」+ 132 号 6 位数字）+ `ble_code_task`（BLE 模式开机刷屏）；BLE 模式下跳过 `screen_boot()`；`ble_svc_start` 加 LOGE 打配对码 | 旧配对码=f(MAC) 且公式公开（钥匙贴门上）；新码随机+屏显，忘码拔插 USB 重看 | 官方无蓝牙，无冲突 |
+| 33 | `src/settings.c`、`src/main.c` | **A4b**：已配置设备（setup_done=1）且 `ap_pass` 为空 → 随机 8 位热点密码存 NVS（热点变 WPA2）；首次配置前保持开放（否则新手连不上热点）；`/api/info` 加 `ap_pass` 字段 | 开放热点连上就能读配对码/推图/改设置 | — |
+| 34 | `src/settings.c` | **A4c**：`settings_factory_reset()` 额外擦 NimBLE 的 NVS 命名空间 `nimble_bond`（`#if CONFIG_BT_ENABLED` 包住） | 恢复出厂原本擦不到蓝牙绑定，旧钥匙永存 | — |
+| 35 | `sdkconfig.moink` | **A3配置**：把 `sdkconfig.defaults` 的 36 行 `CONFIG_BT_*` 同步进 `sdkconfig.moink`（原为 `# CONFIG_BT_ENABLED is not set`） | PlatformIO 以 `sdkconfig.<env>` 为准：清缓存重编会产出「没有蓝牙的固件」 | 两份 BT 配置必须同步维护 |
+| 36 | `BLE-README.md` | 版本 R1.4.4-ble2；配对码改随机+屏显+忘码重看+恢复出厂换码；热点密码；断链修复说明 | 文档同步 | — |
 
 ## 二、新增文件（官方没有的，合并零冲突）
 
