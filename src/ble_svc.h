@@ -16,6 +16,11 @@
 /* 启动 BLE（幂等：重复调用直接返回）。只在 settings.ble_on 为 1 时由 main 调用。 */
 void ble_svc_start(void);
 
+/* R1.4.4-ble2（评审：补丁收拢）：纯蓝牙模式是否开启（ble_on=1）。
+   main.c 里的「不起 WiFi / 永不深睡 / 不渲染看板 / 不启 httpd」统一用这一个判断，
+   少几处散落的 ble_on 读写，上游改 main.c 时冲突面更小。 */
+bool ble_mode_active(void);
+
 /* 是否已启动。 */
 bool ble_svc_running(void);
 

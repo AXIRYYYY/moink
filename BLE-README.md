@@ -85,7 +85,13 @@ python tools/ble_push.py --info
 
 # 推一帧（file = 16B 帧头 + 2bpp 载荷，与 /api/frame 同一格式；768x552 时共 106000 B）
 python tools/ble_push.py my_schedule_frame.bin
+
+# 两块屏都在蓝牙模式时：写完整设备名，别用默认前缀
+python tools/ble_push.py --name-prefix MoInk-F698 my_schedule_frame.bin
 ```
+
+> 脚本会每 10% 打一行进度；屏正在刷屏时会等几秒自动重试（err 15），不再傻等 70 秒才报错。
+> 注意：**先刷新固件、再升级脚本**（老固件拒收 240B 超长包，脚本会读 INFO 的 `max_chunk` 自动兼容老固件 200B）。
 
 协议细节（和 `src/ble_svc.c` 顶部注释一致）：
 
@@ -93,13 +99,17 @@ python tools/ble_push.py my_schedule_frame.bin
 Service  6d6f696e-6b00-4000-8000-000000000001
 INFO     (Read)   6d6f696e-6b00-4000-8000-000000000002  设备信息 JSON
 CTRL     (Write)  6d6f696e-6b00-4000-8000-000000000003  0x01 BEGIN(total u32 LE) / 0x02 END / 0x03 ABORT / 0x0A EXIT_BLE
-DATA     (Write)  6d6f696e-6b00-4000-8000-000000000004  [seq u32 LE][payload ≤200B]
-STATUS   (Notify) 6d6f696e-6b00-4000-8000-000000000005  {"state":"idle|rx|refresh|err","got":n,"total":m,"err":e}
+DATA     (Write)  6d6f696e-6b00-4000-8000-000000000004  [seq u32 LE][payload ≤ max_chunk]
+STATUS   (Notify/Read) 6d6f696e-6b00-4000-8000-000000000005  {"state":"idle|rx|refresh|err","got":n,"total":m,"err":e}
 ```
+
+- R1.4.4-ble2 第二批（2026-12-25）：`max_chunk` 200→**240**（MTU247−3−4）；收包每 **32 包**发一次 `rx` 进度通知，客户端
+  `no-response` 连发 32 包后等进度追平再发下一批（流控）；STATUS 也支持 **READ** 取最近状态；
+  INFO 新增 `rx_active`（上一场断线残留）；BEGIN 遇刷屏中立即回 **err 15**（不再冻蓝牙栈 8 秒）。实测 106000B 约 **6~8 秒**。
 
 - 帧格式：16B 头（魔数 `A5 5A`、版本 1、宽 768、高 552、载荷长度、载荷 CRC16）+ 2bpp 载荷
   （与 `/api/frame` 和 `docs/CONTRACT.md` §1 完全一致；固件走同一套 `frame_blob_*` 收帧链路）
-- 分片：每包 200 字节（`seq` 从 0 开始），实测 106000B 约 **8~70 秒 / 帧**（取决于系统协商的蓝牙连接间隔；Windows + bleak，自带响应流控）
+- 分片：每包 240 字节（`seq` 从 0 开始；老固件 200 自动兼容），实测 106000B 约 **6~8 秒 / 帧**（旧版一问一答约 70 秒）
 - 设备端校验：头（魔数/版本/几何/长度）+ 载荷 CRC16，全部通过才刷屏；STATUS 通知 `refresh` 表示已开始刷
 - 想退出纯蓝牙回 WiFi：配对后写 CTRL `0x0A`（`EXIT_BLE`）→ 板子 `ble_on=0` 优雅断链后重启回 WiFi 模式
   （R1.4.4-ble2 起修了软重启被误判成定时唤醒致 180s 强制深睡的根因；若还遇到拔插 USB 才恢复，见 `a0a1fix/flow/踩坑记录.md`）

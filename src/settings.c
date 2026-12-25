@@ -174,15 +174,26 @@ void settings_init(void)
     uint8_t def2 = 0;
     read_u8("def2", &def2);
     if (!def2) {
-        s_cfg.sleep_s        = SETT_SLEEP_3MIN;
-        s_cfg.timeout_action = SETT_ACTION_OFF;
+        uint32_t old_sleep = 0;
+        const bool has_sleep_key = s_ok && nvs_get_u32(s_nvs, "sleep_s", &old_sleep) == ESP_OK;
+        /* R1.4.4-ble2（六方评审 架构）：R1.4.0-3 的迁移原本把「全新设备」也写成 180s+关机，
+           把 custom 的 DEFAULTS 常在线(sleep_s=0) 盖掉 → 新板 3 分钟就睡死。
+           改成：只在老设备（NVS 里已有 sleep_s 键）才迁移；全新设备保留 DEFAULTS。 */
+        if (has_sleep_key) {
+            s_cfg.sleep_s        = SETT_SLEEP_3MIN;
+            s_cfg.timeout_action = SETT_ACTION_OFF;
+            if (s_ok) {
+                nvs_set_u32(s_nvs, "sleep_s", (uint32_t)s_cfg.sleep_s);
+                nvs_set_u8(s_nvs, "to_act", s_cfg.timeout_action);
+            }
+            ESP_LOGW(TAG, "defaults migrated: timeout=180s, action=off");
+        } else {
+            ESP_LOGW(TAG, "fresh device: keep defaults (sleep_s=0 always-on)");
+        }
         if (s_ok) {
-            nvs_set_u32(s_nvs, "sleep_s", (uint32_t)s_cfg.sleep_s);
-            nvs_set_u8(s_nvs, "to_act", s_cfg.timeout_action);
             nvs_set_u8(s_nvs, "def2", 1);
             nvs_commit(s_nvs);
         }
-        ESP_LOGW(TAG, "defaults migrated: timeout=180s, action=off");
     }
 
     /* R1.4.4-ble2（评审 A4a）：配对码首次开机随机生成存 NVS（不再由 MAC 推导）。

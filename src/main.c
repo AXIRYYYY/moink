@@ -1431,7 +1431,7 @@ static void idle_monitor_task(void *arg)
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(1000));
         /* 纯蓝牙模式（ble_on=1）：永不深睡（深睡会断 BLE / 关串口）。 */
-        if (settings_get()->ble_on) continue;
+        if (ble_mode_active()) continue;
         if (!power_should_sleep()) continue;
 
         const moink_settings_t *st = settings_get();
@@ -1757,9 +1757,9 @@ void app_main(void)
              (unsigned)esp_get_minimum_free_heap_size());
 
     frame_init();
-    if (settings_get()->ble_on) {
+    if (ble_mode_active()) {
         /* 纯蓝牙模式（custom 2026-12-22 步骤 3）：不起 WiFi（SoftAP / STA / 门户），
-           内存与射频全留给 BLE。只初始化 lwIP，httpd 仍启动（无网卡，外部不可达）。 */
+           内存与射频全留给 BLE。只初始化 lwIP（httpd 在下面不启动：无网卡外部不可达，省堆）。 */
         esp_netif_init();
         ble_svc_start();
         /* R1.4.4-ble2（评审 A4a）：把随机配对码刷到屏上（忘码拔插 USB 重看）。 */
@@ -1777,7 +1777,10 @@ void app_main(void)
              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT),
              (unsigned)esp_get_minimum_free_heap_size());
 
-    if (start_server() == NULL) {
+    if (ble_mode_active()) {
+        /* R1.4.4-ble2（评审 架构）：纯蓝牙模式没有网卡，httpd 外部不可达 → 不启动，省栈省堆。 */
+        ESP_LOGI(TAG, "ble mode: skip httpd");
+    } else if (start_server() == NULL) {
         ESP_LOGE(TAG, "HTTP server failed to start");
     }
 
@@ -1814,9 +1817,9 @@ void app_main(void)
        R1.4.3-17：**按键唤醒不重绘** —— 用户只是看一眼屏，水墨屏本来就留着上一帧；
        按键唤醒时 WiFi 还没连上，重绘只会把天气刷成「等待更新」，观感更差。
        定时唤醒（自动刷新） / 上电复位照旧渲染。 */
-    if (s_wake_src != WAKE_SRC_BUTTON && !settings_get()->ble_on) {
+    if (s_wake_src != WAKE_SRC_BUTTON && !ble_mode_active()) {
         screen_boot();
-    } else if (settings_get()->ble_on) {
+    } else if (ble_mode_active()) {
         /* R1.4.4-ble2（A4a）：纯蓝牙模式开机显示配对码画面（ble_code_task），不渲染看板。 */
         ESP_LOGI(TAG, "ble mode: skip auto screen render (passkey screen takes over)");
     } else {

@@ -57,6 +57,15 @@
 | 35 | `sdkconfig.moink` | **A3配置**：把 `sdkconfig.defaults` 的 36 行 `CONFIG_BT_*` 同步进 `sdkconfig.moink`（原为 `# CONFIG_BT_ENABLED is not set`） | PlatformIO 以 `sdkconfig.<env>` 为准：清缓存重编会产出「没有蓝牙的固件」 | 两份 BT 配置必须同步维护 |
 | 36 | `BLE-README.md` | 版本 R1.4.4-ble2；配对码改随机+屏显+忘码重看+恢复出厂换码；热点密码；断链修复说明 | 文档同步 | — |
 
+### R1.4.4-ble2 第二批提速 + 架构收尾（2026-12-25）
+
+| # | 文件 | 改了什么 | 为什么 | 合并时注意 |
+|---|---|---|---|---|
+| 37 | `src/ble_svc.c` | **提速**：`BLE_CHUNK_MAX` 200→240；INFO 的 `max_chunk` 如实报 240 + 新增 `rx_active`；收包每 32 包发 `rx` 进度通知；STATUS 加 `BLE_GATT_CHR_F_READ\|READ_ENC` 返回最近状态（`s_last_status` / `ble_last_status()`）；CONNECT 与 ENC_CHANGE 后 `ble_request_fast_conn()`（`ble_gap_update_params` itvl 12~24=15~30ms、latency 0、timeout 300）；BEGIN 时若 `frame_displaying()` 立即回 err 15 | 六方评审提速三连（70s→实测 6~8s）+ 秒级失败感知 + 刷屏中不冻蓝牙栈 | — |
+| 38 | `src/ble_svc.h/.c`、`src/main.c` | 新增 `ble_mode_active()`；main.c 里纯蓝牙判断统一走它（idle_monitor 跳睡 / 启动分支 / 跳过看板 boot）；纯蓝牙模式不启动 httpd | 存量改动收拢、减小上游合并冲突面；httpd 在无网卡模式下白占堆 | 官方若改 app_main 网络初始化/httpd 启动，保留此判断 |
+| 39 | `src/settings.c` | def2 迁移修正：只在老设备（NVS 已有 `sleep_s` 键）才迁移成 180s+关机；全新设备保留 DEFAULTS（常在线 sleep_s=0） | 原迁移把新板也写成 180s 关机，盖掉 custom 的常在线默认 | — |
+| 40 | `tools/ble_push.py`、`moink-dashboard/ble_transport.py`、`render.py`、`config.json`、两个 bat | 扫描见目标即返回（不再等 6s）；chunk 读 INFO 自适应（240/200）；突发流控（no-response×32 + 进度通知对账）；BEGIN/END 全程检查 err（err 15 自动重试 3 次）；每 10% 打进度；config.json 加 `ble_name` 并按它选板；bat 失败文案改蓝牙提示 | 第二批体验项（进度/秒级报错/选板/扫描提速） | dashboard 非 git 仓库，单独备份 |
+
 ## 二、新增文件（官方没有的，合并零冲突）
 
 | 文件 | 行数 | 用途 |

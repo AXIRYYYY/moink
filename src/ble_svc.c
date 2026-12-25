@@ -71,10 +71,19 @@ static volatile bool s_exit_ble;  /* 已收到 EXIT_BLE：等断链事件后再�
  *            [0x02]               END  （校验总长/CRC → frame_ble_commit 唤醒显示任务）
  *            [0x03]               ABORT（丢弃本次接收，释放帧锁）
  *            [0x0A]               EXIT_BLE（ble_on=0 并重启 → 回到 WiFi 模式；写加密保护）
- *   DATA 写  [seq_u32 LE][payload ≤200B]  顺序分片；先到的前 16 字节是帧头
+ *   DATA 写  [seq_u32 LE][payload ≤240B]  顺序分片；先到的前 16 字节是帧头
  *   STATUS 通知 {"state":"idle|rx|refresh|err","got":n,"total":m,"err":e}
+ *            （R1.4.4-ble2 第二批：收包每满 32 包发一次 "rx" 进度通知，客户端据此做流控；
+ *              STATUS 也可 READ（加密）取最近一次状态——通知丢了客户端可读一次再判死）
+ *
+ * 第二批提速（2026-12-25 六方评审）：
+ *   · BLE_CHUNK_MAX 200→240（MTU247−3 ATT 头−4 seq = 240，把 MTU 吃满）
+ *   · 连接建立/加密后请求 15~30ms 连接间隔（原来用 Windows 默认约 60ms）
+ *   · DATA 支持 no-response 突发 + 进度通知对账（客户端连发 32 包，再等一次 rx 通知）
+ *   · BEGIN 前若屏正在刷（frame_displaying）立即回 err 15，不再冻蓝牙栈 8 秒
+ *   · INFO 增 "rx_active" 字段（上一场断线残留检测）
  */
-#define BLE_CHUNK_MAX    200u
+#define BLE_CHUNK_MAX    240u
 #define BLE_FRAME_MAX    (FRAME_HDR_LEN + 120000u)
 
 static bool     s_rx_active;
@@ -93,6 +102,7 @@ void ble_store_config_init(void);
 static int ble_gap_event(struct ble_gap_event *event, void *arg);
 static void ble_advertise(void);
 static void ble_notify(const char *state, uint32_t got, uint32_t total, int err);
+static const char *ble_last_status(void);
 
 /* ---------------- 步骤 4：推图接收 ---------------- */
 
@@ -132,6 +142,12 @@ static void ble_on_ctrl(const uint8_t *d, uint16_t n)
         if (s_rx_active) ble_rx_reset(true);
         if (total < FRAME_HDR_LEN + 1u || total > BLE_FRAME_MAX) {
             ble_notify("err", 0, total, 2);
+            return;
+        }
+        /* 第二批：屏正在刷（2~45 秒）时别调 frame_blob_begin —— 那会在 NimBLE host 任务里
+           等锁最多 8 秒，整个蓝牙栈跟着冻住；这里秒回「刷屏中」（err 15），客户端稍后重试。 */
+        if (frame_displaying()) {
+            ble_notify("err", 0, total, 15);
             return;
         }
         if (frame_blob_begin(total) != 0) {        /* 帧锁被占/擦除失败 */
@@ -260,6 +276,9 @@ static void ble_on_data(const uint8_t *d, uint16_t n)
 
     s_rx_got += pn;
     s_rx_seq++;
+    /* 第二批：每收满 32 包发一次进度通知，客户端用它做 no-response 突发的流控对账。 */
+    if ((s_rx_seq % 32u) == 0u)
+        ble_notify("rx", s_rx_got, s_rx_total, 0);
 }
 
 /* ---------------- GATT 访问回调 ---------------- */
@@ -271,13 +290,21 @@ static int ble_gatt_access(uint16_t conn_handle, uint16_t attr_handle,
     int which = (int)(intptr_t)arg;
 
     if (ctxt->op == BLE_GATT_ACCESS_OP_READ_CHR) {
+        if (which == 4) {
+            /* 第二批：STATUS 也可读 —— 返回最近一次状态 JSON；通知丢了客户端可读一次再判死。 */
+            if (os_mbuf_append(ctxt->om, ble_last_status(), (uint16_t)strlen(ble_last_status())) != 0)
+                return BLE_ATT_ERR_INSUFFICIENT_RES;
+            return 0;
+        }
         if (which != 1) return BLE_ATT_ERR_UNLIKELY;
-        /* 设备信息（协议 §3）：几何/色数/bpp/api/max_chunk 让客户端自适应。 */
-        char json[160];
+        /* 设备信息（协议 §3）：几何/色数/bpp/api/max_chunk 让客户端自适应。
+           第二批：max_chunk 改为 BLE_CHUNK_MAX（240）；新增 rx_active（断线残留检测）。 */
+        char json[200];
         int n = snprintf(json, sizeof(json),
             "{\"model\":\"MoInk\",\"ver\":\"%s\",\"w\":768,\"h\":552,"
-            "\"colors\":4,\"bpp\":2,\"api\":%d,\"max_chunk\":200}",
-            MOINK_VERSION, MOINK_API_VERSION);
+            "\"colors\":4,\"bpp\":2,\"api\":%d,\"max_chunk\":%u,\"rx_active\":%s}",
+            MOINK_VERSION, MOINK_API_VERSION, (unsigned)BLE_CHUNK_MAX,
+            s_rx_active ? "true" : "false");
         if (n <= 0) return BLE_ATT_ERR_UNLIKELY;
         if (os_mbuf_append(ctxt->om, json, (uint16_t)n) != 0)
             return BLE_ATT_ERR_INSUFFICIENT_RES;
@@ -321,7 +348,7 @@ static const struct ble_gatt_svc_def s_svcs[] = {
             }, {
                 .uuid = &UUID_CHR_STATUS.u,
                 .access_cb = ble_gatt_access,
-                .flags = BLE_GATT_CHR_F_NOTIFY,
+                .flags = BLE_GATT_CHR_F_NOTIFY | BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC,
                 .val_handle = &s_status_handle,
                 .arg = (void *)(intptr_t)4,
             }, {
@@ -335,21 +362,43 @@ static const struct ble_gatt_svc_def s_svcs[] = {
 
 /* ---------------- STATUS 通知 ---------------- */
 
+/* 第二批：最近一次状态 JSON —— STATUS 特征 READ 时返回它（通知丢了客户端可读回）。 */
+static char s_last_status[96] = "{\"state\":\"idle\",\"got\":0,\"total\":0,\"err\":0}";
+
+static const char *ble_last_status(void) { return s_last_status; }
+
 static void ble_notify(const char *state, uint32_t got, uint32_t total, int err)
 {
-    if (s_conn == BLE_HS_CONN_HANDLE_NONE || s_status_handle == 0 || !s_status_sub)
-        return;
     char j[96];
     int n = snprintf(j, sizeof(j),
                      "{\"state\":\"%s\",\"got\":%lu,\"total\":%lu,\"err\":%d}",
                      state, (unsigned long)got, (unsigned long)total, err);
     if (n <= 0) return;
+    strlcpy(s_last_status, j, sizeof(s_last_status));   /* 无论有没有订阅都记下最近状态 */
+    if (s_conn == BLE_HS_CONN_HANDLE_NONE || s_status_handle == 0 || !s_status_sub)
+        return;
     struct os_mbuf *om = ble_hs_mbuf_from_flat(j, (uint16_t)n);
     if (!om) return;
     ble_gatts_notify_custom(s_conn, s_status_handle, om);
 }
 
 /* ---------------- 广播与 GAP 事件 ---------------- */
+
+/* 第二批提速：连上/加密后请求更快的连接间隔（15~30ms；Windows 默认约 60ms 档，
+   一问一答的写操作每包要等两个连接间隔）。被拒绝/忽略也无害，退回系统默认。 */
+static void ble_request_fast_conn(uint16_t conn)
+{
+    struct ble_gap_upd_params p;
+    memset(&p, 0, sizeof(p));
+    p.itvl_min = 12;               /* 12 × 1.25ms = 15ms */
+    p.itvl_max = 24;               /* 24 × 1.25ms = 30ms */
+    p.latency = 0;
+    p.supervision_timeout = 300;   /* 300 × 10ms = 3s */
+    p.min_ce_len = 0;
+    p.max_ce_len = 0;
+    const int rc = ble_gap_update_params(conn, &p);
+    ESP_LOGI(TAG, "conn param update req rc=%d", rc);
+}
 
 static void ble_advertise(void)
 {
@@ -381,6 +430,7 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
         if (event->connect.status == 0) {
             s_conn = event->connect.conn_handle;
             ESP_LOGI(TAG, "connected conn=%u", (unsigned)s_conn);
+            ble_request_fast_conn(s_conn);          /* 第二批：请求 15~30ms 连接间隔 */
         } else {
             ble_advertise();
         }
@@ -408,6 +458,9 @@ static int ble_gap_event(struct ble_gap_event *event, void *arg)
 
     case BLE_GAP_EVENT_ENC_CHANGE:
         ESP_LOGI(TAG, "enc change status=%d", event->enc_change.status);
+        /* 加密完成后系统可能把连接参数改回默认 —— 再请求一次快参数。 */
+        if (event->enc_change.status == 0 && s_conn != BLE_HS_CONN_HANDLE_NONE)
+            ble_request_fast_conn(s_conn);
         return 0;
 
     case BLE_GAP_EVENT_SUBSCRIBE:
@@ -527,6 +580,8 @@ void ble_svc_start(void)
 }
 
 bool ble_svc_running(void) { return s_started; }
+
+bool ble_mode_active(void) { return settings_get()->ble_on != 0; }
 
 uint32_t ble_svc_passkey(void) { ble_ensure_identity(); return s_passkey; }
 
