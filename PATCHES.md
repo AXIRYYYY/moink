@@ -1,6 +1,6 @@
 # PATCHES.md — 我们对官方 MoInk 的改动清单
 
-> 基线：`atunverse/moink` tag **R1.4.3**（commit 343c811）
+> 基线：`atunverse/moink` tag **R1.4.4**（commit 02e8781；含我们回馈并已合入的 PR #14/#16）
 > 分支：`custom`（天气定制，2026-12-22 从 moink-src 移植）
 > 目的：每次合并官方更新时，照这份清单逐条核对，保证我们的改动不丢。
 >
@@ -72,3 +72,12 @@
 3. 冲突 → 照上表逐条核对保住改动
 4. `idf.py build` 通过 → 备用板刷整包（merged 写 0x0）验收：取数 / tpl=8 渲染 / 30 分钟自刷新
 5. 通过后推回 fork，并在本文件补记本次合并
+
+## 五、合并记录
+
+| 日期 | 上游基线 | 合并到 | 冲突与处理 |
+|---|---|---|---|
+| 2026-12-25 | R1.4.4（02e8781） | custom（5407658） | ①`src/ui.c` emit_strip：上游已合 PR #14（画图层不再翻转），删 custom 旧快照变量 `s_strip_flip`（3 处），取上游版；②`src/main.c` power_set_auto_wake：custom 的 `screen_auto_enabled()` 条件与上游 PR #16 的 `sleep_s != 0` 合并为 `(TIMER || screen_auto_enabled()) && sleep_s != 0`；③`page/src/45-screen.js` 两分支各自新增同名文件：取上游新版（R1.4.3-21 删 tplAuto 复选框；custom 在该文件无独有改动）；④`src/index_html.h` 用 `page/build.py` + `tools/make_index_header.py` 重生成（版本号 R1.4.4，校验 PASS） |
+| 2026-12-25 | 同上（custom→ble） | ble | ①`README.md`：上游 R1.4.4 重写简介，保留顶部 fork 说明块并改为基于 R1.4.4、注明 PR #14/#16 已合入上游；②`src/main.c`：`power_set_auto_wake(!ble_on && !always_online && (TIMER \|\| screen_auto_enabled()))` 同时保留 BLE 不自动唤醒 + 上游 PR #16 条件；③`src/ui.c`：双方同样修法，取其一（写屏层唯一翻转）；④`src/version.h`：`R1.4.4-ble2`（下一个 Release 名） |
+
+**注**：PR #14（vrot 画图/写屏两次 180° 相抵）与 PR #16（sleep_s=0 软重启 180s 强制深睡）已随上游 R1.4.4 合入；本 fork 的 `ble` 分支里对应修复由上游代码承载，不再单独列为 fork 改动。
