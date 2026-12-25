@@ -9,6 +9,10 @@
 > - 🧾 相对官方改了什么（逐文件清单）：[**PATCHES.md**](PATCHES.md) · 对比：[main...ble](https://github.com/AXIRYYYY/moink/compare/main...ble)
 > - 🌿 分支：`main` = 纯官方（可随时 Sync fork）→ `custom` = 天气/综合看板定制 → `ble` = 蓝牙定制版（默认分支）
 >
+> **定制效果演示 · 综合看板模板 `tpl=8`（天气看板，黄块日期 + 大温度 + 分时 + 三日 + 一周条 + 农历）**
+>
+> <img src="docs/images/preview-tpl8-daily.png" width="360" alt="综合看板 tpl=8 设计效果图">
+>
 > <sub>下方为官方原版 README，未改动。</sub>
 
 把喜欢的瞬间放在身边：一块 **768×552 的四色墨水屏** + **ESP32-C3**。手机连上设备热点，在网页里选图、裁剪、排版，一键推到屏上；断电画面保持，静态几乎不耗电。设备也能不靠手机自己画日历 / 天气看板，或按 8 槽图库轮播。
