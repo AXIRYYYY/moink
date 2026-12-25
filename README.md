@@ -9,9 +9,11 @@
 > - 🧾 相对官方改了什么（逐文件清单）：[**PATCHES.md**](PATCHES.md) · 对比：[main...ble](https://github.com/AXIRYYYY/moink/compare/main...ble)
 > - 🌿 分支：`main` = 纯官方（可随时 Sync fork）→ `custom` = 天气/综合看板定制 → `ble` = 蓝牙定制版（默认分支）
 >
-> **定制效果演示 · 综合看板模板 `tpl=8`（天气看板，黄块日期 + 大温度 + 分时 + 三日 + 一周条 + 农历）**
+> **定制效果演示 · 综合看板模板 `tpl=8`（天气看板，示例数据：黄块日期 + 大温度 + 分时 8 段 + 未来 3 天 + 一周条 + 农历/节气/节日 + 日出日落）**
 >
-> <img src="docs/images/preview-tpl8-daily.png" width="360" alt="综合看板 tpl=8 设计效果图">
+> <img src="docs/images/preview-tpl8-daily.png" width="360" alt="综合看板 tpl=8 离线预览（像素字库与真机一致）">
+>
+> <sub>本图由 `tools/preview_tpl8.py` 照固件源码（`src/ui.c` 的 `render_daily_board` + `src/pixelfont.c` 像素字库）离线生成，像素级还原真机画面。</sub>
 >
 > <sub>下方为官方原版 README，未改动。</sub>
 
