@@ -1163,16 +1163,15 @@ static void draw_page(const manual_canvas_t *cv, int tpl, const ui_data_t *data)
  * 按当前模板决定旋转、把这些行裁出来；布局函数一行都没改。 */
 static int       s_strip_tpl;
 static const ui_data_t *s_strip_data;
-static bool      s_strip_flip;   /* 本轮渲染的 vrot 快照（ui_emit_frame 入口取一次） */
 
 static void emit_strip(int32_t y0, int32_t rows)
 {
     display_rotation_t rot;
     const bool portrait = ui_template_portrait(s_strip_tpl);
-    const bool flip = s_strip_flip;   /* 整轮快照，中途设置变化不影响本帧 */
 
-    if (portrait) rot = flip ? ROTATION_90 : ROTATION_270;
-    else          rot = flip ? ROTATION_180 : ROTATION_0;
+    /* vrot（上下颠倒）统一由写屏层 epd_set_vrot() 整帧翻转；这里不再叠第二次
+       180°：画图 + 写屏各翻一次会相抵，导致 vrot 开关对设备端自渲染模板无效。 */
+    rot = portrait ? ROTATION_270 : ROTATION_0;
 
     manual_canvas_t cv;
     if (!manual_canvas_init(&cv, rot)) return;
@@ -1191,6 +1190,5 @@ int ui_emit_frame(int tpl, const ui_data_t *data)
 
     s_strip_tpl = tpl;
     s_strip_data = data;
-    s_strip_flip = settings_get()->vrot != 0;   /* 整轮只取一次 */
     return fb_render_frame(emit_strip);
 }

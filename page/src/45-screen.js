@@ -39,19 +39,24 @@
   }
 
   function say(text) {
-    var m = el("tplMsg");
-    if (m) m.textContent = text || "";
-    /* R1.4.3-13：反馈用 savestate 胶囊（与其他设置页状态提示同款配色），
-       ✓/✗ 开头自动映射 ok/err 色；数据状态（时间/天气/换页）单独走
-       tplData，两个元素不再互相覆盖。 */
-    var st = el("tplState");
-    if (st) {
-      st.textContent = text || "—";
-      var c = "busy";
-      if (text && text.charAt(0) === "✓") c = "ok";
-      else if (text && text.charAt(0) === "✗") c = "err";
-      st.className = "savestate " + c;
-    }
+    /* R1.4.3-21：保存按钮搬进「节奏」，反馈写两处 —— tplMsg 在按钮下面，
+       tplState 在「操作」里，同一句话两边都能看到。
+       ✓/✗ 开头自动映射 ok/err 色（与其他设置页状态提示同款配色）。 */
+    var c = "busy";
+    if (text && text.charAt(0) === "✓") c = "ok";
+    else if (text && text.charAt(0) === "✗") c = "err";
+    ["tplMsg", "tplState"].forEach(function (id) {
+      var m = el(id);
+      if (!m) return;
+      if (id === "tplMsg") {           /* 节奏里的状态位：没消息就不占位 */
+        m.textContent = text || "";
+        m.style.display = text ? "" : "none";
+        if (text) m.className = "savestate " + c;
+        return;
+      }
+      m.textContent = text || "—";
+      m.className = "savestate " + c;
+    });
   }
 
   /* 操作按钮的忙碌态：置灰防连点，结束后恢复 */
@@ -137,11 +142,11 @@
     if (!screen) return;
     var sel = el("tplSel");
     if (sel) sel.value = String(screen.tpl || 0);
-    var auto = el("tplAuto");
-    if (auto) auto.checked = !!screen.auto;
     var min = el("tplMin");
-    /* R1.4.3-12：0 = 不自动换页，是合法值，不能被 || 60 吃掉 */
-    if (min) min.value = String(screen.min || 0);
+    /* R1.4.3-21：勾选框已删除，「自动换页」由间隔表达（0 = 关）。
+       固件会把 0 夹成 AUTO_MIN_MIN(5)，所以 auto 关闭时必须显示 0，
+       不能直接把 screen.min 回填进下拉框。 */
+    if (min) min.value = screen.auto ? String(screen.min || 0) : "0";
     var city = el("tplCity");
     if (city && !city.dataset.touched) city.value = screen.city || "";
 
@@ -209,7 +214,7 @@
 
   function payload(extra) {
     var body = "tpl=" + (el("tplSel") ? el("tplSel").value : "0") +
-      "&auto=" + (el("tplAuto") && el("tplAuto").checked ? "1" : "0") +
+      "&auto=" + (el("tplMin") && +el("tplMin").value !== 0 ? "1" : "0") +
       "&min=" + (el("tplMin") ? el("tplMin").value : "60") +
       "&city=" + encodeURIComponent(el("tplCity") ? el("tplCity").value.trim() : "");
     return extra ? body + "&" + extra : body;
@@ -305,12 +310,7 @@
     if (el("bdTipLater")) el("bdTipLater").addEventListener("click", function () { bdTipSkip = true; paintNet(netState); });
     var city = el("tplCity");
     if (city) city.addEventListener("input", function () { city.dataset.touched = "1"; });
-    /* R1.4.3-12：间隔与「按间隔自动换页」联动 —— 选了间隔自动勾上，选「不自动」自动取消 */
-    var minSel = el("tplMin");
-    if (minSel) minSel.addEventListener("change", function () {
-      var auto = el("tplAuto");
-      if (auto) auto.checked = (+minSel.value !== 0);
-    });
+    /* R1.4.3-21：勾选框删除后不需要联动；间隔改完点「保存设置」生效。 */
     refresh();
   }
 
